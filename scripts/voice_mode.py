@@ -10,6 +10,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -109,10 +110,23 @@ def _standalone_read(home: Path | None = None) -> str:
 
 def _standalone_write(mode: str, home: Path | None = None) -> dict[str, str]:
     path = _standalone_path(home)
+    # This Skill stays runnable on its own, so the atomic write lives here
+    # instead of importing the shared helper.
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(path.name + ".tmp")
-    temporary.write_text(json.dumps({"mode": mode}, indent=2) + "\n", encoding="utf-8")
-    temporary.replace(path)
+    descriptor, temporary_name = tempfile.mkstemp(
+        prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent),
+    )
+    temporary = Path(temporary_name)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            json.dump({"mode": mode}, handle, ensure_ascii=False, indent=2)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+    finally:
+        if temporary.exists():
+            temporary.unlink()
     return {"mode": _standalone_read(home)}
 
 
@@ -171,11 +185,81 @@ def status(home: Path | None = None) -> str:
     return "\n".join(lines)
 
 
-def instruction(mode: str) -> str:
+def profile_root(home: Path | None = None) -> Path:
+    """Return the profiles directory that belongs to *this* skill copy.
+
+    A standalone user clones the repo, copies it into a skills folder and runs
+    it with no AgentRelay present. Resolving through ``CODEX_HOME`` first would
+    read another install's profile — a privacy leak, and the skill's own
+    ``profiles/`` would be ignored. The skill directory therefore wins; the
+    host home is only a fallback for callers that pass one explicitly.
+    """
+    if home is not None:
+        expanded = Path(home).expanduser()
+        # ``home`` is either the skill root itself or a host home containing it.
+        if (expanded / "profiles").is_dir() or (expanded / "scripts").is_dir():
+            return expanded / "profiles"
+        return expanded / "skills" / "adaptive-voice" / "profiles"
+    skill_root = Path(__file__).resolve().parent.parent
+    if (skill_root / "profiles").is_dir():
+        return skill_root / "profiles"
+    codex_home = Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex")))
+    return codex_home.expanduser() / "skills" / "adaptive-voice" / "profiles"
+
+
+BLANK_PROFILE_MARKERS = ("当前没有记录用户画像", "空白模板")
+
+
+def _saved_profile_text(path: Path) -> str:
+    """Return only a real saved profile; blank templates count as no profile."""
+    try:
+        if path.is_symlink():
+            text = path.read_bytes().decode("utf-8")
+        else:
+            text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return ""
+    if any(marker in text for marker in BLANK_PROFILE_MARKERS):
+        return ""
+    # Require an actual field heading so a stray note is not read as a profile.
+    if not re.search(r"^##\s+\S", text, re.M):
+        return ""
+    return text.strip()
+
+
+def profile_text(home: Path | None = None, agent_id: str = "") -> str:
+    """Read the saved profile the Hook injects; empty when nothing is saved.
+
+    Order matches the Skill: an explicit per-Agent override wins, the default
+    profile fills in only when no override exists.
+    """
+    root = profile_root(home)
+    candidates = []
+    if agent_id:
+        candidates.append(root / "agents" / f"{agent_id}.md")
+    candidates.append(root / "default.md")
+    for path in candidates:
+        text = _saved_profile_text(path)
+        if text:
+            return text
+    return ""
+
+
+def instruction(
+    mode: str, home: Path | None = None, agent_id: str = "",
+) -> str:
     """Compact text injected into the next model turn; normal adds no noise."""
     normalized = normalize_mode(mode)
     if normalized == "normal":
         return ""
+    profile = profile_text(home, agent_id) if normalized == "adaptive" else ""
+    if profile:
+        return (
+            f"[Adaptive Voice · {normalized}]\n"
+            "以下是用户明确同意保存的表达画像，按它表达，不据此推断能力或性格：\n"
+            f"{profile}\n"
+            "只改变表达，不改变事实、结论、技术判断或安全审批；用户本条消息的明确要求优先。"
+        )
     return (
         f"[Adaptive Voice · {normalized}]\n"
         f"当前输出风格是{LABELS[normalized]}：{INSTRUCTIONS[normalized]}\n"
