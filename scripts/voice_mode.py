@@ -296,9 +296,14 @@ PROFILE_HEADER = "# 用户明确同意保存的表达画像"
 PROFILE_INTRO = "本画像不用于推断能力、性格或敏感属性；只使用下面明确填写的内容。"
 
 
-def learn_hint() -> str:
-    """Per-turn judging instruction; empty unless adaptive mode is on."""
-    return LEARN_HINT if current_mode() == "adaptive" else ""
+def learn_hint(mode: str = "", home: Path | None = None) -> str:
+    """Per-turn judging instruction; empty unless adaptive mode is on.
+
+    Callers that already read the mode pass it in, so a hook turn does not hit
+    the config file twice.
+    """
+    effective = normalize_mode(mode) if mode else current_mode(home)
+    return LEARN_HINT if effective == "adaptive" else ""
 
 
 def target_profile_path(home: Path | None = None, agent_id: str = "") -> Path:
