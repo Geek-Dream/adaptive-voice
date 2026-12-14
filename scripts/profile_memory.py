@@ -39,6 +39,8 @@ except ImportError:  # pragma: no cover - POSIX
 
 CANDIDATES_NAME = ".candidates.jsonl"
 ARCHIVE_NAME = ".candidates-archive.jsonl"
+STATE_NAME = "state.json"
+TIMELINE_NAME = "timeline.md"
 
 # Signals an agent may report. Identity is deliberately its own category so a
 # caller can refuse it wholesale without touching the others.
@@ -49,8 +51,21 @@ SOURCE_KINDS = (
     "task_type",       # different needs per kind of work
     "preference",      # user stated a like or dislike
     "habit",           # rhythm, working hours, pace
+    "health_state",    # body / sleep / fatigue / diet constraints shared by user
+    "lifestyle",       # daily routine, hobbies, relaxation preferences
     "identity",        # names, avatars, screenshots - opt-in only
 )
+
+STATE_SLOT_LABELS = {
+    "health": "近期身体",
+    "energy": "睡眠与精力",
+    "mood": "情绪与压力",
+    "focus": "当前主线",
+    "note": "临时提醒",
+}
+DEFAULT_STATE_TTL_DAYS = 3
+MAX_STATE_TTL_DAYS = 90
+STATE_VALUE_MAX_CHARS = 240
 
 DEFAULT_MIN_OCCURRENCES = 3
 DEFAULT_MIN_CONFIDENCE = 0.6
@@ -390,3 +405,214 @@ def reject(profile_root: Path, candidate_id: str, reason: str = "") -> dict[str,
 def clear(profile_root: Path, candidate_id: str) -> dict[str, Any]:
     """Drop a candidate without a reason: it is archived, not silently lost."""
     return _decide(profile_root, candidate_id, "cleared")
+
+
+# ---------------------------------------------------------------------------
+# L2 Live State (atomic overwrite + TTL expiration) & L3 Evolution Timeline
+# ---------------------------------------------------------------------------
+def state_path(profile_root: Path) -> Path:
+    return Path(profile_root) / STATE_NAME
+
+
+def timeline_path(profile_root: Path) -> Path:
+    return Path(profile_root) / TIMELINE_NAME
+
+
+def _parse_iso(value: str) -> datetime | None:
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt
+    except ValueError:
+        return None
+
+
+def _read_state_doc(profile_root: Path) -> dict[str, Any]:
+    path = state_path(profile_root)
+    if not path.is_file():
+        return {"version": 1, "slots": {}}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and isinstance(data.get("slots"), dict):
+            return data
+    except (OSError, json.JSONDecodeError):
+        pass
+    return {"version": 1, "slots": {}}
+
+
+def _write_state_doc(profile_root: Path, doc: Mapping[str, Any]) -> None:
+    path = state_path(profile_root)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    text = json.dumps(doc, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+    descriptor, temporary_name = tempfile.mkstemp(
+        prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent),
+    )
+    temporary = Path(temporary_name)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+    finally:
+        if temporary.exists():
+            temporary.unlink()
+
+
+def append_timeline(profile_root: Path, tag: str, summary: str, *, source: str = "assistant") -> Path:
+    """Append a concise timestamped line to profiles/timeline.md (L3 log)."""
+    root = Path(profile_root)
+    root.mkdir(parents=True, exist_ok=True)
+    path = timeline_path(root)
+    now_str = datetime.now(timezone.utc).astimezone().strftime("%Y-%m-%d %H:%M")
+    clean = re.sub(r"\s+", " ", str(summary or "").strip())[:240]
+    line = f"- **{now_str}** `[{tag}]` ({source}) {clean}\n"
+    if not path.is_file():
+        header = "# Adaptive Voice 状态与画像演进时间线\n\n"
+        path.write_text(header + line, encoding="utf-8")
+    else:
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(line)
+            handle.flush()
+            os.fsync(handle.fileno())
+    return path
+
+
+def set_state(
+    profile_root: Path,
+    slot: str,
+    value: str,
+    *,
+    ttl_days: float = DEFAULT_STATE_TTL_DAYS,
+    source: str = "user",
+) -> dict[str, Any]:
+    """Atomically overwrite one live-state slot with TTL auto-expiration."""
+    slot_key = _normalize_field(slot).lower() if re.fullmatch(r"[A-Za-z0-9_-]+", str(slot or "").strip()) else _normalize_field(slot)
+    if SECRET_FIELD_PATTERN.search(slot_key):
+        raise CandidateError("禁止在实时状态中记录密码、token、密钥或认证信息")
+    clean_val = str(value or "").strip()
+    if not clean_val:
+        raise CandidateError("状态内容不能为空")
+    if len(clean_val) > STATE_VALUE_MAX_CHARS:
+        raise CandidateError(f"状态内容过长（上限 {STATE_VALUE_MAX_CHARS} 字），请精简后记录")
+    if _contains_secret(clean_val):
+        raise CandidateError("检测到疑似密码、token 或密钥，已拒绝写入实时状态")
+    try:
+        ttl = float(ttl_days)
+    except (TypeError, ValueError) as exc:
+        raise CandidateError("ttl_days 必须是数字") from exc
+    if not 0.1 <= ttl <= MAX_STATE_TTL_DAYS:
+        raise CandidateError(f"ttl_days 必须在 0.1 到 {MAX_STATE_TTL_DAYS} 之间")
+
+    now_dt = datetime.now(timezone.utc).astimezone()
+    expires_ts = now_dt.timestamp() + ttl * 86400.0
+    expires_dt = datetime.fromtimestamp(expires_ts, tz=now_dt.tzinfo)
+    entry = {
+        "slot": slot_key,
+        "label": STATE_SLOT_LABELS.get(slot_key, slot_key),
+        "value": clean_val,
+        "updated_at": now_dt.isoformat(timespec="seconds"),
+        "expires_at": expires_dt.isoformat(timespec="seconds"),
+        "ttl_days": round(ttl, 2),
+        "source": str(source or "user").strip()[:40],
+    }
+
+    root = Path(profile_root)
+    with _pool_lock(root):
+        doc = _read_state_doc(root)
+        doc.setdefault("slots", {})[slot_key] = entry
+        doc["updated_at"] = entry["updated_at"]
+        _write_state_doc(root, doc)
+        append_timeline(root, f"state:{slot_key}", f"{entry['label']}：{clean_val}（有效期 {ttl:g} 天）", source=entry["source"])
+    return entry
+
+
+def active_states(
+    profile_root: Path,
+    *,
+    include_expired: bool = False,
+    now: datetime | None = None,
+) -> list[dict[str, Any]]:
+    """Return live-state entries sorted by recency; expired entries are filtered by default."""
+    current = now or datetime.now(timezone.utc).astimezone()
+    doc = _read_state_doc(Path(profile_root))
+    items: list[dict[str, Any]] = []
+    for slot_key, raw in (doc.get("slots") or {}).items():
+        if not isinstance(raw, dict):
+            continue
+        exp = _parse_iso(str(raw.get("expires_at") or ""))
+        expired = exp is not None and exp <= current
+        if expired and not include_expired:
+            continue
+        item = dict(raw)
+        item.setdefault("slot", slot_key)
+        item.setdefault("label", STATE_SLOT_LABELS.get(slot_key, slot_key))
+        item["expired"] = expired
+        items.append(item)
+    items.sort(key=lambda r: str(r.get("updated_at") or ""), reverse=True)
+    return items
+
+
+def clear_state(profile_root: Path, slot: str = "") -> dict[str, Any]:
+    """Remove a single live-state slot or clear all slots."""
+    root = Path(profile_root)
+    with _pool_lock(root):
+        doc = _read_state_doc(root)
+        slots = doc.setdefault("slots", {})
+        if slot.strip():
+            key = slot.strip().lower() if re.fullmatch(r"[A-Za-z0-9_-]+", slot.strip()) else slot.strip()
+            existed = key in slots
+            slots.pop(key, None)
+            _write_state_doc(root, doc)
+            if existed:
+                append_timeline(root, f"state:{key}", "已清除该实时状态", source="clear")
+            return {"cleared": [key] if existed else [], "remaining": len(slots)}
+        keys = list(slots.keys())
+        doc["slots"] = {}
+        _write_state_doc(root, doc)
+        if keys:
+            append_timeline(root, "state:all", f"已清空全部实时状态（{len(keys)} 项）", source="clear")
+        return {"cleared": keys, "remaining": 0}
+
+
+def prune_expired_states(profile_root: Path, *, now: datetime | None = None) -> dict[str, Any]:
+    """Delete expired live-state entries from state.json."""
+    current = now or datetime.now(timezone.utc).astimezone()
+    root = Path(profile_root)
+    with _pool_lock(root):
+        doc = _read_state_doc(root)
+        slots = doc.setdefault("slots", {})
+        removed: list[str] = []
+        for key in list(slots.keys()):
+            raw = slots.get(key)
+            exp = _parse_iso(str(raw.get("expires_at") or "")) if isinstance(raw, dict) else None
+            if exp is not None and exp <= current:
+                slots.pop(key, None)
+                removed.append(key)
+        if removed:
+            _write_state_doc(root, doc)
+        return {"pruned": removed, "remaining": len(slots)}
+
+
+def format_live_state_block(profile_root: Path, *, now: datetime | None = None) -> str:
+    """Format active live-state entries as a compact Markdown block for prompt injection."""
+    items = active_states(profile_root, include_expired=False, now=now)
+    if not items:
+        return ""
+    lines = ["## 当前实时状态（有效期内，过期自动失效）"]
+    for item in items:
+        day = str(item.get("updated_at") or "")[:16].replace("T", " ")
+        lines.append(f"- **{item['label']}**（{day}）：{item['value']}")
+    return "\n".join(lines)
+
+
+def recent_timeline(profile_root: Path, limit: int = 15) -> list[str]:
+    path = timeline_path(Path(profile_root))
+    if not path.is_file():
+        return []
+    lines = [ln.strip() for ln in path.read_text(encoding="utf-8").splitlines() if ln.strip().startswith("- ")]
+    return list(reversed(lines[-max(1, limit):]))

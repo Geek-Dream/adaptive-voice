@@ -147,13 +147,28 @@ class StandaloneHookAndInstallTests(unittest.TestCase):
         self.assertIn("不夸张", claude_ctx)
         self.assertIn("禁止项属于硬约束", claude_ctx)
 
-        # 3. Antigravity PreInvocation(0) 注入，PreInvocation(1) 返回 {}
-        out_agy0 = self.hook.process_payload(
-            json.dumps({"hookEventName": "PreInvocation", "invocationNum": 0, "lastUserInput": "检查代码"}),
+        # 3. Antigravity SessionStart & PreInvocation(0) 严格按官方 protojson 协议注入，PreInvocation(1) 返回 {}
+        out_agy_start = self.hook.process_payload(
+            json.dumps({"hookEventName": "SessionStart", "conversationId": "c1"}),
             target="antigravity",
             home=shared,
         )
-        self.assertIn("简短直接", json.loads(out_agy0)["additionalContext"])
+        agy_start = json.loads(out_agy_start)
+        self.assertEqual(set(agy_start.keys()), {"injectSteps"})
+        self.assertIn("简短直接", agy_start["injectSteps"][0]["systemMessage"]["systemMessage"])
+
+        out_agy0 = self.hook.process_payload(
+            json.dumps({"hookEventName": "PreInvocation", "invocationNum": 0, "lastUserInput": "最近熬夜眼睛干，帮我看代码"}),
+            target="antigravity",
+            home=shared,
+        )
+        agy0 = json.loads(out_agy0)
+        self.assertEqual(set(agy0.keys()), {"injectSteps", "terminationBehavior"})
+        self.assertNotIn("additionalContext", agy0)
+        agy0_msg = agy0["injectSteps"][0]["systemMessage"]["systemMessage"]
+        self.assertIn("简短直接", agy0_msg)
+        self.assertIn("状态信号提醒", agy0_msg)
+
         out_agy1 = self.hook.process_payload(
             json.dumps({"hookEventName": "PreInvocation", "invocationNum": 1, "lastUserInput": "检查代码"}),
             target="antigravity",
@@ -171,17 +186,43 @@ class StandaloneHookAndInstallTests(unittest.TestCase):
         self.installer.install_skill_files(skill_dir, codex_dir / "prompts" / "adaptive-voice.md")
         self.assertEqual((skill_dir / "profiles" / "default.md").read_text(encoding="utf-8"), filled)
 
-        # 未装 AgentRelay 时正常注册且去重
+        # 未装 AgentRelay 时正常注册且去重（同时挂载 SessionStart + UserPromptSubmit）
         cfg = codex_dir / "hooks.json"
         hook_script = skill_dir / "hooks" / "adaptive_voice_hook.py"
         r1 = self.installer.register_hook("codex", cfg, hook_script)
         r2 = self.installer.register_hook("codex", cfg, hook_script)
         self.assertTrue(r1["registered"] and r2["registered"])
-        entries = json.loads(cfg.read_text(encoding="utf-8"))["hooks"]["UserPromptSubmit"]
-        self.assertEqual(len(entries), 1)
+        cfg_json = json.loads(cfg.read_text(encoding="utf-8"))
+        self.assertEqual(len(cfg_json["hooks"]["SessionStart"]), 1)
+        self.assertEqual(len(cfg_json["hooks"]["UserPromptSubmit"]), 1)
 
         ok, detail = self.installer.verify_hook("codex", hook_script)
         self.assertTrue(ok, detail)
+
+        # Antigravity 注册官方 hooks.json 格式并校验 protojson 干跑
+        agy_cfg = self.root / "antigravity" / "hooks.json"
+        r_agy = self.installer.register_hook("antigravity", agy_cfg, hook_script)
+        self.assertTrue(r_agy["registered"])
+        agy_json = json.loads(agy_cfg.read_text(encoding="utf-8"))
+        av_block = agy_json["adaptive-voice"]
+        self.assertIn("SessionStart", av_block)
+        self.assertIn("PreInvocation", av_block)
+        self.assertNotIn("events", av_block)
+        self.assertNotIn("timeoutMs", av_block)
+        self.assertEqual(av_block["PreInvocation"][0]["timeout"], 10)
+        ok_agy, detail_agy = self.installer.verify_hook("antigravity", hook_script)
+        self.assertTrue(ok_agy, detail_agy)
+
+        # Windows 命令生成安全无括号分支
+        win_cmd = self.installer._format_hook_command(
+            r"C:\Program Files (x86)\Python312\python.exe",
+            Path(r"C:\Users\demo\skills\adaptive-voice\hooks\adaptive_voice_hook.py"),
+            "antigravity",
+            event="PreInvocation",
+            platform_name="nt",
+        )
+        self.assertIn("-X utf8", win_cmd)
+        self.assertNotIn("(echo", win_cmd)
 
         # 检测到 AgentRelay Hook 时自动跳过避免冲突
         claude_cfg = self.root / "claude" / "settings.json"
@@ -192,6 +233,51 @@ class StandaloneHookAndInstallTests(unittest.TestCase):
         )
         r_skip = self.installer.register_hook("claude", claude_cfg, hook_script)
         self.assertTrue(r_skip["skipped"])
+
+    def test_layered_profile_inheritance_and_live_state_ttl(self):
+        voice = _load("av_voice_layered", REPO_ROOT / "scripts" / "voice_mode.py")
+        memory = _load("av_mem_layered", REPO_ROOT / "scripts" / "profile_memory.py")
+        shared = self.root / "layered-home"
+        (shared / "profiles" / "agents").mkdir(parents=True)
+        (shared / "profiles" / "default.md").write_text(
+            "# 用户明确同意保存的表达画像\n\n- language: zh\n- tone: direct\n\n## 称呼\n默认名\n\n## 禁止项\n禁止生活化比喻\n",
+            encoding="utf-8",
+        )
+        (shared / "profiles" / "agents" / "codex.md").write_text(
+            "# 专属画像\n\n## 称呼\n专属名\n",
+            encoding="utf-8",
+        )
+        merged = voice.profile_text(home=shared, agent_id="codex")
+        self.assertIn("专属名", merged)
+        self.assertNotIn("默认名", merged)
+        self.assertIn("禁止生活化比喻", merged)
+        self.assertIn("- language: zh", merged)
+
+        # Live state: overwrite + TTL expiration + secret guard + timeline
+        from datetime import datetime, timedelta, timezone
+        memory.set_state(shared / "profiles", "health", "眼睛有点干", ttl_days=2)
+        memory.set_state(shared / "profiles", "health", "已好转", ttl_days=2)
+        states = memory.active_states(shared / "profiles")
+        self.assertEqual(len(states), 1)
+        self.assertEqual(states[0]["value"], "已好转")
+
+        # Instruction includes active live state
+        inst = voice.instruction("adaptive", home=shared, agent_id="codex")
+        self.assertIn("当前实时状态", inst)
+        self.assertIn("已好转", inst)
+
+        # Expired state is filtered out automatically
+        future = datetime.now(timezone.utc).astimezone() + timedelta(days=5)
+        self.assertEqual(memory.active_states(shared / "profiles", now=future), [])
+        self.assertEqual(memory.format_live_state_block(shared / "profiles", now=future), "")
+
+        # Timeline recorded both updates
+        tl = memory.recent_timeline(shared / "profiles")
+        self.assertGreaterEqual(len(tl), 2)
+
+        # Secret rejected in live state
+        with self.assertRaises(memory.CandidateError):
+            memory.set_state(shared / "profiles", "note", "api_key=sk-1234567890abcdef123456")
 
 
 if __name__ == "__main__":

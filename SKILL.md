@@ -7,22 +7,37 @@ description: "切换 Agent 的输出风格：normal、eli5、expert、adaptive�
 
 让 Agent 的**表达方式**可切换、可回读。风格只改变表达，不改变事实、结论、技术判断、安全审批或用户本条消息的明确要求。
 
-## 独立使用（不需要 AgentRelay）
+## 独立使用与一键初始化（支持 macOS / Linux / Windows，不需要 AgentRelay）
 
-单独下载整个目录后，可直接运行内置跨平台安装脚本（支持 macOS / Linux / Windows，自动保护已有画像不被覆盖，并可选挂载独立轻量 Hook）：
+单独下载整个目录后，可直接运行内置跨平台初始化脚本（自动保护已有画像不被覆盖，注册 `SessionStart` + 回合级独立轻量 Hook，并严格适配 Codex / Claude Code / Antigravity 各自官方协议）：
 
 ```bash
-python3 /path/to/adaptive-voice/install.py --targets codex,claude,antigravity --shared-home ~/.adaptive-voice --verify
+# macOS / Linux 一键初始化（自动检测宿主、共享 ~/.adaptive-voice、开启 adaptive 并验通）
+./init.sh
+
+# Windows（CMD / PowerShell）一键初始化
+init.bat
+
+# 或直接用 Python 精细指定参数（macOS / Linux / Windows 通用）
+python3 /path/to/adaptive-voice/install.py \
+  --targets codex,claude,antigravity \
+  --shared-home ~/.adaptive-voice \
+  --init-mode adaptive \
+  --verify
+
+# 跨平台一键体检（随时排查安装、Hook 协议、模式、画像与实时状态）
+python3 /path/to/adaptive-voice/install.py --shared-home ~/.adaptive-voice --doctor
 ```
 
 也可以手动复制到宿主的 skills 目录（不要只复制 `SKILL.md`），直接调用 CLI：
 
 ```bash
-python /path/to/adaptive-voice/scripts/voice_mode.py show
-python /path/to/adaptive-voice/scripts/voice_mode.py set eli5
-python /path/to/adaptive-voice/scripts/voice_mode.py set expert
-python /path/to/adaptive-voice/scripts/voice_mode.py clear
-python /path/to/adaptive-voice/scripts/voice_mode.py learn undo
+python3 /path/to/adaptive-voice/scripts/voice_mode.py show
+python3 /path/to/adaptive-voice/scripts/voice_mode.py set adaptive
+python3 /path/to/adaptive-voice/scripts/voice_mode.py clear
+python3 /path/to/adaptive-voice/scripts/voice_mode.py state set --slot health --value "最近熬夜眼睛干" --ttl 3
+python3 /path/to/adaptive-voice/scripts/voice_mode.py state show
+python3 /path/to/adaptive-voice/scripts/voice_mode.py learn undo
 ```
 
 独立模式保存在 `scripts/voice_mode.json`；设置 `ADAPTIVE_VOICE_HOME` 或 `--shared-home` 可让多个宿主共享同一份模式和画像。若同宿主已安装 AgentRelay，独立 Hook 会自动让位避免重复注入。
@@ -64,6 +79,27 @@ python "$CODEX_HOME/skills/agent-relay/scripts/voice_mode.py" clear
 | `/adaptive-voice clear` / `reset` | 同 normal |
 | `/adaptive-voice learn` | 说明画像进化规则；只记录候选，不直接改画像 |
 | `/adaptive-voice pending` | 列出达到阈值的画像候选和采纳/拒绝命令 |
+| `/adaptive-voice state` | 查看有效期内的实时状态快照（过期项自动隐藏） |
+
+## 三层动态人物画像架构
+
+Adaptive Voice 采用主流三层人物画像分离设计（全部纯本地文件，macOS / Windows 通用）：
+
+1. **L1 · 长期核心人物画像（`profiles/default.md` + `profiles/agents/<agent-id>.md`）**：
+   - 字段级继承合并：Agent 专属文件覆盖同名字段，未覆盖字段自动继承 `default.md`；
+   - 严格同意门禁：观察到的新偏好/纠正/作息习惯只先写入候选池（`profiles/.candidates.jsonl`），达到阈值并经用户明确同意后通过 `learn accept` 写入画像，支持 `learn undo` 单步回滚。
+2. **L2 · 实时动态状态快照（`profiles/state.json`，原子覆盖 + TTL 自动过期）**：
+   - 专门承接会随时间变化的状态：`health`（近期身体）、`energy`（睡眠精力）、`mood`（情绪压力）、`focus`（当前主线）、`note`（临时提醒）；
+   - 新状态直接覆盖同槽位旧值，且每条带 `ttl_days`（默认 3 天），到期自动从注入上下文中隐去，避免过时状态误导模型。
+3. **L3 · 演进时间线（`profiles/timeline.md`）**：
+   - 每次实时状态变更自动留一条精简时间戳摘要，便于追溯趋势（不存密钥）。
+
+```bash
+python3 /path/to/adaptive-voice/scripts/voice_mode.py state set --slot energy --value "昨晚睡得晚，今天偏累" --ttl 2
+python3 /path/to/adaptive-voice/scripts/voice_mode.py state show
+python3 /path/to/adaptive-voice/scripts/voice_mode.py state prune
+python3 /path/to/adaptive-voice/scripts/voice_mode.py state timeline
+```
 
 ## 画像进化（候选池）
 

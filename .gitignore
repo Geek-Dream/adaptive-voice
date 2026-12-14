@@ -1,0 +1,15 @@
+.DS_Store
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# User data: profiles, live states, timelines and learning candidates never leave this machine.
+profiles/.candidates.jsonl
+profiles/.candidates-archive.jsonl
+profiles/.candidates.lock
+profiles/state.json
+profiles/timeline.md
+profiles/.*.last-backup
+profiles/agents/*.md
+!profiles/agents/codex.example.md
+scripts/voice_mode.json

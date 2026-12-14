@@ -1,19 +1,22 @@
 #!/usr/bin/env python3
-"""Adaptive Voice 独立跨平台安装、Hook 注册与校验工具（纯标准库，支持 macOS / Linux / Windows）。
+"""Adaptive Voice 独立跨平台安装、Hook 注册、初始化与体检工具（纯标准库，支持 macOS / Linux / Windows）。
 
 特性：
 - 零外部依赖，脱离 AgentRelay 可独立完整运行。
 - 升级绝不覆盖用户已填写的 `profiles/default.md` 或 `profiles/agents/*.md`，
   并安全保留 `profiles/` 下的共享软链接。
-- 支持 `--shared-home`（默认 `~/.adaptive-voice`）让多宿主共用同一份风格模式与人物画像。
-- 支持给 Codex / Claude Code / Antigravity 注册独立轻量 Hook，自动去重且保留已有第三方 Hook；
+- 支持 `--shared-home`（默认推荐 `~/.adaptive-voice`）让多宿主共用同一份模式、核心人物画像与实时状态。
+- 支持给 Codex / Claude Code / Antigravity 注册独立轻量 Hook（SessionStart + 回合事件），
+  严格匹配各自官方 JSON/protojson 协议，自动去重且保留已有第三方 Hook；
   若检测到该宿主已安装 AgentRelay 主 Hook，自动提示避免重复注册（可用 `--force-hook` 覆盖）。
+- 支持 `--init-mode`、`--import-profile`、`--doctor` 一键体检与 `--uninstall` 安全卸载。
 """
 from __future__ import annotations
 
 import argparse
 import json
 import os
+import platform
 import shlex
 import shutil
 import subprocess
@@ -39,6 +42,16 @@ PUBLIC_FILES = (
     "scripts/voice_mode.py",
     "profiles/agents/codex.example.md",
 )
+
+
+def _configure_utf8_stdio() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            try:
+                reconfigure(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
 
 
 def _atomic_write_json(path: Path, data: Any) -> None:
@@ -73,7 +86,7 @@ def target_homes(overrides: dict[str, Path] | None = None) -> dict[str, dict[str
     codex = ov.get("codex") or Path(os.environ.get("CODEX_HOME", str(home / ".codex"))).expanduser()
     claude = ov.get("claude") or Path(os.environ.get("CLAUDE_HOME", str(home / ".claude"))).expanduser()
     agy = ov.get("antigravity") or Path(os.environ.get("ANTIGRAVITY_HOME", str(home / ".gemini" / "config"))).expanduser()
-    agy_skills = ov.get("antigravity_skills") or (home / ".agents" / "skills")
+    agy_skills = ov.get("antigravity_skills") or (agy / "skills")
     return {
         "codex": {
             "home": codex,
@@ -109,16 +122,20 @@ def _format_hook_command(
     python_executable: str,
     hook_script: Path,
     target: str,
+    *,
+    event: str = "",
     shared_home: Path | None = None,
+    platform_name: str | None = None,
 ) -> str:
     argv = [python_executable, "-X", "utf8", str(hook_script), "--target", target]
+    if event:
+        argv.extend(["--event", event])
     if shared_home is not None:
         argv.extend(["--home", str(shared_home)])
-    if os.name == "nt":
+    is_windows = (platform_name == "nt") if platform_name is not None else (os.name == "nt")
+    if is_windows:
+        # Windows cmd.exe: avoid parenthesized else-blocks that break when paths contain ')'
         raw = subprocess.list2cmdline(argv)
-        fallback = "{}" if target == "antigravity" else ""
-        if fallback:
-            return f'if not exist "{hook_script}" (echo {fallback}) else {raw}'
         return f'if exist "{hook_script}" {raw}'
     quoted = " ".join(shlex.quote(part) for part in argv)
     fallback = "printf '{}\\n'" if target == "antigravity" else ":"
@@ -135,11 +152,23 @@ def _has_agentrelay_hook(config_path: Path) -> bool:
     return "agent_relay_hook.py" in text or "agentrelay_hook_shim.py" in text
 
 
+def _is_blank_profile(path: Path) -> bool:
+    if not path.is_file():
+        return True
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return True
+    return (not text.strip()) or ("当前没有记录用户画像" in text) or ("空白模板" in text)
+
+
 def install_skill_files(
     skill_dir: Path,
     command_file: Path | None,
     *,
     shared_home: Path | None = None,
+    import_profile: Path | None = None,
+    overwrite_profile: bool = False,
 ) -> dict[str, Any]:
     """Copy public skill files while strictly preserving user profiles and symlinks."""
     copied = 0
@@ -155,10 +184,18 @@ def install_skill_files(
     # 绝不覆盖用户已有的 default.md（包含普通文件或用户自建的软链接）
     profile_root = (shared_home / "profiles") if shared_home is not None else (skill_dir / "profiles")
     default_profile = profile_root / "default.md"
+    imported = False
+    if import_profile is not None and import_profile.is_file():
+        if overwrite_profile or (not default_profile.is_symlink() and _is_blank_profile(default_profile)):
+            default_profile.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(import_profile, default_profile)
+            imported = True
+
     if not default_profile.exists() and not default_profile.is_symlink():
         default_profile.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(REPO_ROOT / "profiles" / "default.md", default_profile)
     (profile_root / "agents").mkdir(parents=True, exist_ok=True)
+
     # 同时确保 skill 本地 profiles/default.md 在未用共享目录或不存在时也初始化一份空模板
     local_default = skill_dir / "profiles" / "default.md"
     if not local_default.exists() and not local_default.is_symlink():
@@ -169,7 +206,12 @@ def install_skill_files(
         command_file.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(REPO_ROOT / "commands" / "adaptive-voice.md", command_file)
 
-    return {"copied": copied, "skill_dir": str(skill_dir), "profile_root": str(profile_root)}
+    return {
+        "copied": copied,
+        "skill_dir": str(skill_dir),
+        "profile_root": str(profile_root),
+        "imported_profile": imported,
+    }
 
 
 def _dedupe_standard_hooks(entries: list[Any], command: str) -> list[Any]:
@@ -211,26 +253,44 @@ def register_hook(
             "reason": "检测到该宿主已安装 AgentRelay 主 Hook（已内置语音风格注入），已跳过独立 Hook 避免重复注入；如需强制注册请加 --force-hook。",
         }
     py = python_executable or sys.executable
-    command = _format_hook_command(py, hook_script, target, shared_home=shared_home)
     data = _load_json(config_path)
+
     if target == "antigravity":
+        # Antigravity official hooks.json schema: named hook -> event name -> list of command handlers (timeout in seconds)
+        cmd_start = _format_hook_command(py, hook_script, target, event="SessionStart", shared_home=shared_home)
+        cmd_turn = _format_hook_command(py, hook_script, target, event="PreInvocation", shared_home=shared_home)
         data["adaptive-voice"] = {
-            "events": ["PreInvocation"],
-            "command": command,
-            "timeoutMs": HOOK_TIMEOUT * 1000,
+            "SessionStart": [
+                {"type": "command", "command": cmd_start, "timeout": HOOK_TIMEOUT},
+            ],
+            "PreInvocation": [
+                {"type": "command", "command": cmd_turn, "timeout": HOOK_TIMEOUT},
+            ],
         }
         _atomic_write_json(config_path, data)
-        return {"registered": True, "skipped": False, "config": str(config_path), "command": command}
+        return {
+            "registered": True,
+            "skipped": False,
+            "config": str(config_path),
+            "events": ["SessionStart", "PreInvocation"],
+        }
 
     hooks = data.get("hooks")
     if not isinstance(hooks, dict):
         hooks = {}
         data["hooks"] = hooks
-    existing = hooks.get("UserPromptSubmit")
-    entries = existing if isinstance(existing, list) else []
-    hooks["UserPromptSubmit"] = _dedupe_standard_hooks(entries, command)
+    for ev in ("SessionStart", "UserPromptSubmit"):
+        cmd = _format_hook_command(py, hook_script, target, event=ev, shared_home=shared_home)
+        existing = hooks.get(ev)
+        entries = existing if isinstance(existing, list) else []
+        hooks[ev] = _dedupe_standard_hooks(entries, cmd)
     _atomic_write_json(config_path, data)
-    return {"registered": True, "skipped": False, "config": str(config_path), "command": command}
+    return {
+        "registered": True,
+        "skipped": False,
+        "config": str(config_path),
+        "events": ["SessionStart", "UserPromptSubmit"],
+    }
 
 
 def unregister_hook(target: str, config_path: Path) -> bool:
@@ -244,20 +304,34 @@ def unregister_hook(target: str, config_path: Path) -> bool:
             changed = True
     else:
         hooks = data.get("hooks")
-        if isinstance(hooks, dict) and isinstance(hooks.get("UserPromptSubmit"), list):
-            before = len(hooks["UserPromptSubmit"])
-            hooks["UserPromptSubmit"] = [
-                entry for entry in hooks["UserPromptSubmit"]
-                if not (
-                    isinstance(entry, dict)
-                    and isinstance(entry.get("hooks"), list)
-                    and any(isinstance(h, dict) and HOOK_MARKER in str(h.get("command") or "") for h in entry["hooks"])
-                )
-            ]
-            changed = len(hooks["UserPromptSubmit"]) != before
+        if isinstance(hooks, dict):
+            for ev in ("SessionStart", "UserPromptSubmit"):
+                if isinstance(hooks.get(ev), list):
+                    before = len(hooks[ev])
+                    hooks[ev] = [
+                        entry for entry in hooks[ev]
+                        if not (
+                            isinstance(entry, dict)
+                            and isinstance(entry.get("hooks"), list)
+                            and any(isinstance(h, dict) and HOOK_MARKER in str(h.get("command") or "") for h in entry["hooks"])
+                        )
+                    ]
+                    if len(hooks[ev]) != before:
+                        changed = True
     if changed:
         _atomic_write_json(config_path, data)
     return changed
+
+
+def _extract_injected_text(target: str, parsed: dict[str, Any]) -> str:
+    if target == "antigravity":
+        steps = parsed.get("injectSteps")
+        if isinstance(steps, list) and steps:
+            first = steps[0]
+            if isinstance(first, dict) and isinstance(first.get("systemMessage"), dict):
+                return str(first["systemMessage"].get("systemMessage") or "")
+        return ""
+    return str((parsed.get("hookSpecificOutput") or {}).get("additionalContext") or "")
 
 
 def verify_hook(
@@ -289,15 +363,71 @@ def verify_hook(
     except json.JSONDecodeError as exc:
         return False, f"Hook 输出不是合法 JSON: {exc}"
     if target == "antigravity":
-        ok = isinstance(parsed, dict) and "当前输出风格" in str(parsed.get("additionalContext") or "")
-    else:
-        ctx = str((parsed.get("hookSpecificOutput") or {}).get("additionalContext") or "")
-        ok = "当前输出风格" in ctx
-    return ok, ("Hook 干跑验证通过" if ok else f"Hook 输出未包含预期风格状态：{res.stdout[:200]}")
+        # Guard against unknown top-level keys that break Antigravity protojson parser
+        bad_keys = set(parsed.keys()) - {"injectSteps", "terminationBehavior"}
+        if bad_keys:
+            return False, f"Antigravity 输出包含非法顶层字段：{sorted(bad_keys)}"
+    ctx = _extract_injected_text(target, parsed)
+    ok = "当前输出风格" in ctx
+    return ok, ("Hook 协议干跑验证通过" if ok else f"Hook 输出未包含预期风格状态：{res.stdout[:200]}")
+
+
+def run_doctor(targets: list[str], shared_home: Path | None = None) -> int:
+    """Cross-platform diagnostic check for macOS / Linux / Windows."""
+    sys.path.insert(0, str(REPO_ROOT / "scripts"))
+    import voice_mode  # noqa: E402
+
+    print(f"=== Adaptive Voice Doctor ({platform.system()} {platform.release()} / Python {platform.python_version()}) ===")
+    mode_home = shared_home
+    cur_mode = voice_mode.current_mode(mode_home)
+    p_root = voice_mode.profile_root(mode_home)
+    p_text = voice_mode.profile_text(mode_home)
+    state_block = voice_mode.live_state_block(mode_home)
+    print(f"共享目录  : {shared_home or '(各宿主独立目录)'}")
+    print(f"当前模式  : {cur_mode}（{voice_mode.LABELS.get(cur_mode, cur_mode)}）")
+    print(f"画像目录  : {p_root}")
+    print(f"核心画像  : {'已配置 (' + str(len(p_text)) + ' 字)' if p_text else '空模板（尚未填写）'}")
+    print(f"实时状态  : {'有效期内有记录' if state_block else '无有效期记录'}")
+
+    homes = target_homes()
+    all_ok = True
+    for target in targets:
+        if target not in homes:
+            continue
+        meta = homes[target]
+        skill_dir = meta["skill_dir"]
+        cfg = meta["hook_config"]
+        assert skill_dir is not None and cfg is not None
+        hook_script = skill_dir / "hooks" / "adaptive_voice_hook.py"
+        installed = hook_script.is_file()
+        cfg_data = _load_json(cfg)
+        if target == "antigravity":
+            av_block = cfg_data.get("adaptive-voice")
+            hook_registered = isinstance(av_block, dict) and "PreInvocation" in av_block
+        else:
+            hooks = cfg_data.get("hooks") if isinstance(cfg_data.get("hooks"), dict) else {}
+            hook_registered = any(
+                HOOK_MARKER in json.dumps(hooks.get(ev, []), ensure_ascii=False)
+                for ev in ("SessionStart", "UserPromptSubmit")
+            )
+        has_ar = _has_agentrelay_hook(cfg)
+        verify_msg = "未安装"
+        if installed:
+            ok, detail = verify_hook(target, hook_script, shared_home=shared_home)
+            verify_msg = f"{'通过' if ok else '失败'} ({detail})"
+            if not ok:
+                all_ok = False
+        print(
+            f"[{target}] skill={'已装' if installed else '未装'} | "
+            f"hook={'已挂载' if hook_registered else ('AgentRelay接管' if has_ar else '未挂载')} | "
+            f"自检={verify_msg}"
+        )
+    return 0 if all_ok else 1
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Adaptive Voice 独立安装与 Hook 注册工具")
+    _configure_utf8_stdio()
+    parser = argparse.ArgumentParser(description="Adaptive Voice 独立跨平台安装、初始化与体检工具")
     parser.add_argument(
         "--targets",
         default="",
@@ -306,12 +436,25 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--shared-home",
         default="",
-        help="可选：让所有宿主共用同一份模式与画像目录（例如 ~/.adaptive-voice）",
+        help="可选：让所有宿主共用同一份模式、核心画像与实时状态（推荐 ~/.adaptive-voice）",
     )
+    parser.add_argument(
+        "--init-mode",
+        choices=("", "normal", "eli5", "expert", "adaptive"),
+        default="",
+        help="可选：初始化完成后将模式设为指定值（例如 adaptive）",
+    )
+    parser.add_argument(
+        "--import-profile",
+        default="",
+        help="可选：从已有 Markdown 画像路径导入（默认仅当目标为空白模板时导入，不覆盖已有画像）",
+    )
+    parser.add_argument("--overwrite-profile", action="store_true", help="配合 --import-profile 强制覆盖目标画像")
     parser.add_argument("--no-hook", action="store_true", help="仅复制 Skill 文件，不注册独立 Hook")
     parser.add_argument("--force-hook", action="store_true", help="即使检测到 AgentRelay 也强制注册独立 Hook")
     parser.add_argument("--uninstall", action="store_true", help="卸载已注册的独立 Hook（保留用户画像文件）")
     parser.add_argument("--verify", action="store_true", help="安装后执行 Hook 协议干跑校验")
+    parser.add_argument("--doctor", action="store_true", help="执行跨平台健康体检，不修改任何文件")
     args = parser.parse_args(argv)
 
     targets = (
@@ -319,8 +462,13 @@ def main(argv: list[str] | None = None) -> int:
         if args.targets
         else detect_installed_targets()
     )
-    homes = target_homes()
     shared_home = Path(args.shared_home).expanduser().resolve() if args.shared_home else None
+
+    if args.doctor:
+        return run_doctor(targets, shared_home=shared_home)
+
+    import_profile = Path(args.import_profile).expanduser().resolve() if args.import_profile else None
+    homes = target_homes()
 
     for target in targets:
         if target not in homes:
@@ -335,8 +483,15 @@ def main(argv: list[str] | None = None) -> int:
             continue
         skill_dir = meta["skill_dir"]
         assert skill_dir is not None
-        info = install_skill_files(skill_dir, meta["command_file"], shared_home=shared_home)
-        print(f"[{target}] 已同步 {info['copied']} 个文件到 {info['skill_dir']}（已有画像已保护）")
+        info = install_skill_files(
+            skill_dir,
+            meta["command_file"],
+            shared_home=shared_home,
+            import_profile=import_profile,
+            overwrite_profile=args.overwrite_profile,
+        )
+        extra = "，已导入画像" if info.get("imported_profile") else ""
+        print(f"[{target}] 已同步 {info['copied']} 个文件到 {info['skill_dir']}（已有画像已保护{extra}）")
         hook_script = skill_dir / "hooks" / "adaptive_voice_hook.py"
         if not args.no_hook:
             hook_res = register_hook(
@@ -344,7 +499,7 @@ def main(argv: list[str] | None = None) -> int:
                 shared_home=shared_home, force_hook=args.force_hook,
             )
             if hook_res.get("registered"):
-                print(f"[{target}] 已注册独立 Hook：{hook_res['config']}")
+                print(f"[{target}] 已注册独立 Hook（{', '.join(hook_res.get('events', []))}）：{hook_res['config']}")
             else:
                 print(f"[{target}] {hook_res.get('reason')}")
         if args.verify:
@@ -352,6 +507,12 @@ def main(argv: list[str] | None = None) -> int:
             print(f"[{target}] {'[正常]' if ok else '[失败]'} {detail}")
             if not ok:
                 return 1
+
+    if args.init_mode and not args.uninstall:
+        sys.path.insert(0, str(REPO_ROOT / "scripts"))
+        import voice_mode  # noqa: E402
+        saved = voice_mode.set_mode(args.init_mode, shared_home)
+        print(f"[初始化] 输出风格已设为 {saved['mode']}（目录：{shared_home or 'skill 本地'}）")
     return 0
 
 

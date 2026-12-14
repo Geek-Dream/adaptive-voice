@@ -1,19 +1,21 @@
 #!/usr/bin/env python3
-"""Adaptive Voice 独立轻量 Hook（纯标准库，支持 Codex / Claude Code / Antigravity）。
+"""Adaptive Voice 独立轻量 Hook（纯标准库，支持 macOS / Linux / Windows；适配 Codex / Claude Code / Antigravity）。
 
 职责：
-1. 独立运行时（未安装 AgentRelay），在每轮用户输入（UserPromptSubmit / PreInvocation）
-   自动处理 `/adaptive-voice` 及明确自然语言风格切换，并注入当前风格、已同意保存的
-   人物画像与精简画像进化提示（含达标待确认候选提醒）。
-2. 若检测到当前宿主已挂载 AgentRelay 主 Hook，默认静默让位避免重复注入；
+1. SessionStart：在 `adaptive`（或其他非 `normal`）模式下，开局自动注入 L1 核心人物画像
+   （字段级继承合并）与 L2 有效期内实时状态快照，保证新会话第一句话就按用户画像生效。
+2. UserPromptSubmit / PreInvocation(invocationNum == 0)：处理 `/adaptive-voice` 及明确自然语言
+   风格切换，注入模式/画像约束与精简进化提示（含达标待确认候选 & 实时状态信号嗅探）。
+3. 若检测到当前宿主已挂载 AgentRelay 主 Hook，默认静默让位避免重复注入；
    可通过环境变量 `ADAPTIVE_VOICE_FORCE_HOOK=1` 强制启用。
-3. 任何异常均静默降级为安全空响应，绝不阻塞宿主对话。
+4. 任何异常均静默降级为安全空响应，绝不阻塞宿主对话。
 """
 from __future__ import annotations
 
 import argparse
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -23,6 +25,12 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 import voice_mode  # noqa: E402
+
+STATE_SIGNAL_RE = re.compile(
+    r"(熬夜|失眠|睡不好|没睡好|困死|头疼|头痛|发烧|感冒|咳嗽|上火|胃疼|胃不舒服|拉肚子|过敏|"
+    r"体检|吃药|生病|难受|眼睛干|眼累|腰疼|颈椎|焦虑|压力大|烦死|累死|心情|"
+    r"忌口|不吃|爱吃|喜欢吃|讨厌|习惯|以后都|记住|别忘了|减肥|控糖|戒糖|运动|健身)"
+)
 
 
 def _configure_utf8_stdio() -> None:
@@ -57,16 +65,25 @@ def _agentrelay_hook_active(target: str) -> bool:
     return "agent_relay_hook.py" in text or "agentrelay_hook_shim.py" in text
 
 
-def _extract_event_and_prompt(payload: dict, target: str) -> tuple[str, str, bool]:
+def _extract_event_and_prompt(
+    payload: dict,
+    target: str,
+    forced_event: str = "",
+) -> tuple[str, str, bool]:
     """Return (normalized_event, prompt_text, should_skip)."""
     raw_event = str(
-        payload.get("hookEventName")
+        forced_event
+        or payload.get("hookEventName")
         or payload.get("hook_event_name")
         or payload.get("event")
         or payload.get("event_name")
         or payload.get("eventName")
         or ""
     ).strip()
+
+    if raw_event == "SessionStart":
+        return "SessionStart", "", False
+
     if target == "antigravity":
         if raw_event == "PreInvocation":
             if "invocationNum" in payload:
@@ -76,13 +93,17 @@ def _extract_event_and_prompt(payload: dict, target: str) -> tuple[str, str, boo
                 except (TypeError, ValueError):
                     pass
             prompt = str(payload.get("prompt") or payload.get("lastUserInput") or "")
-            return "UserPromptSubmit", prompt, False
-        return raw_event, str(payload.get("prompt") or ""), raw_event != "UserPromptSubmit"
+            return "PreInvocation", prompt, False
+        if raw_event == "UserPromptSubmit":
+            prompt = str(payload.get("prompt") or payload.get("lastUserInput") or "")
+            return "PreInvocation", prompt, False
+        return raw_event, str(payload.get("prompt") or ""), True
 
     prompt = str(
         payload.get("prompt")
         or payload.get("user_prompt")
         or payload.get("userPrompt")
+        or payload.get("lastUserInput")
         or ""
     )
     if not raw_event:
@@ -90,14 +111,33 @@ def _extract_event_and_prompt(payload: dict, target: str) -> tuple[str, str, boo
     return raw_event, prompt, raw_event != "UserPromptSubmit"
 
 
-def _format_output(target: str, context: str, system_message: str = "") -> str:
+def _format_output(
+    target: str,
+    event_name: str,
+    context: str,
+    system_message: str = "",
+) -> str:
     if not context.strip():
         return "{}" if target == "antigravity" else ""
     if target == "antigravity":
-        return json.dumps({"additionalContext": context}, ensure_ascii=False)
+        # Strict Antigravity protojson schema (no unknown top-level keys like additionalContext)
+        payload: dict[str, object] = {
+            "injectSteps": [
+                {
+                    "systemMessage": {
+                        "systemMessage": context,
+                    }
+                }
+            ]
+        }
+        if event_name == "PreInvocation":
+            payload["terminationBehavior"] = ""
+        return json.dumps(payload, ensure_ascii=False)
+
+    hook_event = "SessionStart" if event_name == "SessionStart" else "UserPromptSubmit"
     output: dict[str, object] = {
         "hookSpecificOutput": {
-            "hookEventName": "UserPromptSubmit",
+            "hookEventName": hook_event,
             "additionalContext": context,
         }
     }
@@ -112,20 +152,24 @@ def process_payload(
     target: str = "codex",
     home: Path | None = None,
     agent_id: str = "",
+    forced_event: str = "",
 ) -> str:
-    if not raw_payload.strip():
-        return "{}" if target == "antigravity" else ""
     if _agentrelay_hook_active(target):
         return "{}" if target == "antigravity" else ""
-    try:
-        payload = json.loads(raw_payload)
-    except json.JSONDecodeError:
-        return "{}" if target == "antigravity" else ""
-    if not isinstance(payload, dict):
-        return "{}" if target == "antigravity" else ""
+    if raw_payload.strip():
+        try:
+            payload = json.loads(raw_payload)
+        except json.JSONDecodeError:
+            return "{}" if target == "antigravity" else ""
+        if not isinstance(payload, dict):
+            return "{}" if target == "antigravity" else ""
+    else:
+        if not forced_event:
+            return "{}" if target == "antigravity" else ""
+        payload = {}
 
-    event_name, prompt, should_skip = _extract_event_and_prompt(payload, target)
-    if should_skip or event_name != "UserPromptSubmit":
+    event_name, prompt, should_skip = _extract_event_and_prompt(payload, target, forced_event=forced_event)
+    if should_skip:
         return "{}" if target == "antigravity" else ""
 
     effective_agent = agent_id or target
@@ -135,11 +179,22 @@ def process_payload(
         if env_home:
             resolved_home = Path(env_home).expanduser()
 
+    # SessionStart: inject active profile + live state once at session start
+    if event_name == "SessionStart":
+        mode = voice_mode.current_mode(home=resolved_home)
+        if mode == "normal":
+            return "{}" if target == "antigravity" else ""
+        base = voice_mode.instruction(mode, home=resolved_home, agent_id=effective_agent)
+        hint = voice_mode.learn_hint(mode, home=resolved_home, include_pending=True)
+        context = "\n\n".join(part for part in (base, hint) if part)
+        return _format_output(target, "SessionStart", context)
+
+    # Turn-level (UserPromptSubmit / PreInvocation)
     try:
         request = voice_mode.parse_command(prompt)
     except ValueError as exc:
         msg = f"[Adaptive Voice] 模式未修改：{exc}"
-        return _format_output(target, msg, system_message=msg)
+        return _format_output(target, event_name, msg, system_message=msg)
 
     if request is not None:
         try:
@@ -150,28 +205,40 @@ def process_payload(
             if request.get("action") == "set" and mode != "normal":
                 extra = voice_mode.instruction(mode, home=resolved_home, agent_id=effective_agent)
             context = "\n\n".join(part for part in (message, extra) if part)
-            return _format_output(target, context, system_message=message)
+            return _format_output(target, event_name, context, system_message=message)
         except Exception as exc:
             msg = f"[Adaptive Voice] 模式未修改：{exc}"
-            return _format_output(target, msg, system_message=msg)
+            return _format_output(target, event_name, msg, system_message=msg)
 
     mode = voice_mode.current_mode(home=resolved_home)
     if mode == "normal":
         return "{}" if target == "antigravity" else ""
     base = voice_mode.instruction(mode, home=resolved_home, agent_id=effective_agent)
     hint = voice_mode.learn_hint(mode, home=resolved_home, include_pending=True)
-    context = "\n\n".join(part for part in (base, hint) if part)
-    return _format_output(target, context)
+    parts = [part for part in (base, hint) if part]
+    if mode == "adaptive" and STATE_SIGNAL_RE.search(prompt):
+        parts.append(
+            "[Adaptive Voice · 状态信号提醒] 本条消息包含身体/作息/情绪或长期偏好线索："
+            "短期状态请用 `state set` 覆盖更新（到期自动失效），长期稳定偏好请用 `learn note` 记录候选。"
+        )
+    context = "\n\n".join(parts)
+    return _format_output(target, event_name, context)
 
 
 def main(argv: list[str] | None = None) -> int:
     _configure_utf8_stdio()
-    parser = argparse.ArgumentParser(description="Adaptive Voice 独立 Hook")
+    parser = argparse.ArgumentParser(description="Adaptive Voice 独立跨平台 Hook")
     parser.add_argument(
         "--target",
         choices=("codex", "claude", "antigravity"),
         default="codex",
         help="宿主协议类型",
+    )
+    parser.add_argument(
+        "--event",
+        choices=("", "SessionStart", "PreInvocation", "UserPromptSubmit"),
+        default="",
+        help="可选：显式指定 Hook 事件名",
     )
     parser.add_argument("--home", default="", help="可选：覆盖模式与画像根目录")
     parser.add_argument("--agent-id", default="", help="可选：显式指定 Agent 专属画像 ID")
@@ -179,7 +246,13 @@ def main(argv: list[str] | None = None) -> int:
     home = Path(args.home).expanduser() if args.home else None
     try:
         raw = sys.stdin.read()
-        output = process_payload(raw, target=args.target, home=home, agent_id=args.agent_id)
+        output = process_payload(
+            raw,
+            target=args.target,
+            home=home,
+            agent_id=args.agent_id,
+            forced_event=args.event,
+        )
         if output:
             sys.stdout.write(output.rstrip() + "\n")
             sys.stdout.flush()

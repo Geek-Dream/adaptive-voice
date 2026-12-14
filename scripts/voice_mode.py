@@ -58,7 +58,7 @@ ALIASES = {
     "我的风格": "adaptive",
 }
 SLASH_PATTERN = re.compile(
-    r"^/(?:adaptive-voice|voice)(?:\s+(show|clear|reset|pending|learn|help|[a-zA-Z]+|[^\s]+))?\s*$",
+    r"^/(?:adaptive-voice|voice)(?:\s+(show|clear|reset|pending|learn|state|help|[a-zA-Z]+|[^\s]+))?\s*$",
     re.I,
 )
 INSTRUCTIONS = {
@@ -241,22 +241,111 @@ def _saved_profile_text(path: Path) -> str:
     return text.strip()
 
 
+def _split_profile_parts(text: str) -> tuple[list[str], list[tuple[str, str]], list[tuple[str, list[str]]]]:
+    """Parse a Markdown profile into (preamble, key_values, sections)."""
+    preamble: list[str] = []
+    bullets: list[tuple[str, str]] = []
+    sections: list[tuple[str, list[str]]] = []
+    heading_re = re.compile(r"^##\s+(.+?)\s*$")
+    bullet_re = re.compile(r"^-\s*([\w-]+)\s*:\s*(.*)$")
+    current_sec: str | None = None
+    current_lines: list[str] = []
+
+    for line in text.splitlines():
+        hm = heading_re.match(line)
+        if hm:
+            if current_sec is not None:
+                sections.append((current_sec, current_lines))
+            current_sec = hm.group(1).strip()
+            current_lines = []
+            continue
+        if current_sec is not None:
+            current_lines.append(line)
+            continue
+        bm = bullet_re.match(line)
+        if bm:
+            bullets.append((bm.group(1).strip(), bm.group(2).strip()))
+        else:
+            preamble.append(line)
+    if current_sec is not None:
+        sections.append((current_sec, current_lines))
+    return preamble, bullets, sections
+
+
+def _merge_profiles(default_text: str, override_text: str) -> str:
+    """Field-level inheritance: per-agent fields override default; missing fields inherit default."""
+    if not default_text:
+        return override_text
+    if not override_text:
+        return default_text
+    d_pre, d_bullets, d_secs = _split_profile_parts(default_text)
+    o_pre, o_bullets, o_secs = _split_profile_parts(override_text)
+
+    merged_bullets: dict[str, str] = {}
+    bullet_order: list[str] = []
+    for k, v in d_bullets:
+        if k not in merged_bullets:
+            bullet_order.append(k)
+        merged_bullets[k] = v
+    for k, v in o_bullets:
+        if k not in merged_bullets:
+            bullet_order.append(k)
+        merged_bullets[k] = v
+
+    merged_secs: dict[str, list[str]] = {}
+    sec_order: list[str] = []
+    for name, body in d_secs:
+        if name not in merged_secs:
+            sec_order.append(name)
+        merged_secs[name] = body
+    for name, body in o_secs:
+        if name not in merged_secs:
+            sec_order.append(name)
+        merged_secs[name] = body
+
+    header_lines = [ln for ln in (o_pre or d_pre) if ln.strip()]
+    out: list[str] = []
+    if header_lines:
+        out.extend(header_lines)
+        out.append("")
+    if bullet_order:
+        out.extend(f"- {k}: {merged_bullets[k]}" for k in bullet_order)
+        out.append("")
+    for name in sec_order:
+        out.append(f"## {name}")
+        body = list(merged_secs[name])
+        while body and not body[0].strip():
+            body.pop(0)
+        while body and not body[-1].strip():
+            body.pop()
+        out.extend(body)
+        out.append("")
+    return "\n".join(out).strip()
+
+
 def profile_text(home: Path | None = None, agent_id: str = "") -> str:
     """Read the saved profile the Hook injects; empty when nothing is saved.
 
-    Order matches the Skill: an explicit per-Agent override wins, the default
-    profile fills in only when no override exists.
+    Order matches the Skill: an explicit per-Agent override wins at field level,
+    while unmentioned fields inherit from profiles/default.md.
     """
     root = profile_root(home)
-    candidates = []
+    default_text = _saved_profile_text(root / "default.md")
     if agent_id:
-        candidates.append(root / "agents" / f"{agent_id}.md")
-    candidates.append(root / "default.md")
-    for path in candidates:
-        text = _saved_profile_text(path)
-        if text:
-            return text
-    return ""
+        override_text = _saved_profile_text(root / "agents" / f"{agent_id}.md")
+        if override_text:
+            return _merge_profiles(default_text, override_text)
+    return default_text
+
+
+def live_state_block(home: Path | None = None) -> str:
+    """Return active (non-expired) live-state Markdown block, or empty string."""
+    if profile_memory is None:
+        return ""
+    try:
+        return profile_memory.format_live_state_block(profile_root(home))
+    except Exception:
+        return ""
 
 
 def instruction(
@@ -267,17 +356,25 @@ def instruction(
     if normalized == "normal":
         return ""
     profile = profile_text(home, agent_id) if normalized == "adaptive" else ""
-    if profile:
-        return (
-            f"[Adaptive Voice · {normalized}]\n"
-            "必须严格遵守以下用户明确同意保存的表达画像。回复前逐条核对并执行，尤其是表达风格与禁止项：\n"
-            f"{profile}\n"
+    state_block = live_state_block(home) if normalized == "adaptive" else ""
+    if profile or state_block:
+        blocks = [
+            f"[Adaptive Voice · {normalized}]",
+            "必须严格遵守以下用户明确同意保存的人物画像与有效期内实时状态。回复前逐条核对并执行，尤其是表达风格与禁止项：",
+        ]
+        if profile:
+            blocks.append(profile)
+        if state_block:
+            blocks.append(state_block)
+        blocks.append(
             "强制表达约束：\n"
             "1. 不废话、不客套寒暄、不铺无关过程，直接切中要点；\n"
             "2. 不夸张、不吹捧、不编造未验证结论，用词克制精准；\n"
             "3. 画像中的禁止项属于硬约束，严禁触发；\n"
-            "4. 只约束表达方式，不改变事实、技术判断或安全审批；用户本条消息的明确要求优先。"
+            "4. 实时状态仅在有效期内参考，用于贴合用户当下精力/身体/主线，不喧宾夺主；\n"
+            "5. 只约束表达方式，不改变事实、技术判断或安全审批；用户本条消息的明确要求优先。"
         )
+        return "\n\n".join(blocks)
     return (
         f"[Adaptive Voice · {normalized}]\n"
         f"当前输出风格是{LABELS[normalized]}：{INSTRUCTIONS[normalized]}\n"
@@ -295,14 +392,17 @@ def _cli_invocation() -> str:
     return f'"{python_path}" "{script_path}"'
 
 
-def _build_learn_hint() -> str:
+def _build_learn_hint(home: Path | None = None) -> str:
     cli = _cli_invocation()
+    home_flag = f' --home "{Path(home).expanduser()}"' if home is not None else ""
     return (
-        "[Adaptive Voice · 画像进化]\n"
-        "本轮若出现重复偏好/明确纠正，仅记候选不改画像："
-        f'{cli} learn note --field 字段 --proposed "简短偏好" --evidence "用户原话"\n'
-        "禁记密码/token/密钥，不臆测性格能力；仅用户明确同意后执行 "
-        f"{cli} learn accept <id>。"
+        "[Adaptive Voice · 画像进化与实时状态]\n"
+        "1) 长期偏好/明确纠正仅记候选不改画像："
+        f'{cli} learn note{home_flag} --field 字段 --proposed "简短偏好" --evidence "用户原话"\n'
+        "2) 短期身体/睡眠/精力/主线状态可覆盖写入实时层（默认 3 天自动过期）："
+        f'{cli} state set{home_flag} --slot health|energy|mood|focus --value "简短状态" --ttl 3\n'
+        "禁记密码/token/密钥，不臆测性格能力；长期画像仅在用户明确同意后执行 "
+        f"{cli} learn accept{home_flag} <id>。"
     )
 
 
@@ -319,7 +419,7 @@ def learn_hint(
     effective = normalize_mode(mode) if mode else current_mode(home)
     if effective != "adaptive":
         return ""
-    parts = [_build_learn_hint()]
+    parts = [_build_learn_hint(home)]
     if include_pending and profile_memory is not None:
         try:
             ready = pending_candidates(home)
@@ -327,6 +427,7 @@ def learn_hint(
             ready = []
         if ready:
             cli = _cli_invocation()
+            home_flag = f' --home "{Path(home).expanduser()}"' if home is not None else ""
             lines = [
                 f"[Adaptive Voice · 待确认画像候选（{len(ready)} 条已达阈值，请简短询问用户是否保存）]"
             ]
@@ -335,7 +436,7 @@ def learn_hint(
                     f"- {item.get('id')} | {item.get('field')}：{item.get('proposed')} "
                     f"（出现 {item.get('occurrences')} 次）"
                 )
-            lines.append(f"用户同意再执行：{cli} learn accept <id>；拒绝执行：{cli} learn reject <id>")
+            lines.append(f"用户同意再执行：{cli} learn accept{home_flag} <id>；拒绝执行：{cli} learn reject{home_flag} <id>")
             parts.append("\n".join(lines))
     return "\n\n".join(parts)
 
@@ -554,6 +655,8 @@ def parse_command(prompt: object) -> dict[str, str] | None:
             return {"action": "pending", "mode": ""}
         if argument == "learn":
             return {"action": "learn", "mode": ""}
+        if argument == "state":
+            return {"action": "state", "mode": ""}
         mode = ALIASES.get(argument)
         if mode is None:
             raise ValueError("可用模式：normal、eli5、expert、adaptive；查看：/adaptive-voice")
@@ -624,14 +727,20 @@ def apply_command(request: Mapping[str, str], home: Path | None = None) -> dict[
             "persisted": False, "mode": current_mode(home),
             "message": format_pending(pending_candidates(home)),
         }
+    if action == "state":
+        block = live_state_block(home)
+        return {
+            "persisted": False, "mode": current_mode(home),
+            "message": block or "当前没有有效期内的实时状态。",
+        }
     return {"persisted": False, "mode": current_mode(home), "message": status(home)}
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Adaptive Voice 输出风格切换")
+    parser = argparse.ArgumentParser(description="Adaptive Voice 输出风格切换与分层人物画像")
     parser.add_argument(
-        "action", choices=("show", "set", "clear", "learn", "pending"),
-        help="show/set/clear 管理模式；learn 管理画像候选；pending 列出待确认候选",
+        "action", choices=("show", "set", "clear", "learn", "pending", "state"),
+        help="show/set/clear 管理模式；learn 管理画像候选；pending 列出待确认候选；state 管理实时状态快照",
     )
     # Positional arguments after the action are interpreted per action, so
     # ``set eli5`` and ``learn accept <id>`` cannot steal each other's words.
@@ -645,6 +754,11 @@ def main(argv: list[str] | None = None) -> int:
                         help="learn note：信号类型")
     parser.add_argument("--confidence", type=float, default=0.6, help="learn note：置信度 0-1")
     parser.add_argument("--reason", default="", help="learn note/reject：原因说明")
+    parser.add_argument("--slot", default="", help="state set/clear：状态槽位（health/energy/mood/focus/note 或自定义）")
+    parser.add_argument("--value", default="", help="state set：实时状态内容")
+    parser.add_argument("--ttl", type=float, default=3.0, help="state set：有效天数（默认 3 天，过期自动失效）")
+    parser.add_argument("--include-expired", action="store_true", help="state show：包含已过期状态")
+    parser.add_argument("--limit", type=int, default=15, help="state timeline：显示条数")
     parser.add_argument("--agent-id", default="", help="画像写入哪个 Agent 专属文件")
     parser.add_argument("--home", default="", help="画像根目录（默认本 skill；测试或另一份安装时指定）")
     parser.add_argument("--min-occurrences", type=int, default=None,
@@ -666,6 +780,8 @@ def main(argv: list[str] | None = None) -> int:
         mode = ""
     if args.action == "learn":
         return _run_learn(args, parser, rest)
+    if args.action == "state":
+        return _run_state(args, parser, rest)
     home = Path(args.home).expanduser() if args.home else None
     if args.action == "pending":
         records = pending_candidates(
@@ -786,6 +902,78 @@ def _run_learn(
             result = {
                 "persisted": False, "candidate": record,
                 "message": f"[Adaptive Voice] 候选 {candidate_id} 已清除（已归档），画像未修改。",
+            }
+    except (CandidateError, ValueError) as exc:
+        _print_result({"persisted": False, "error": str(exc),
+                       "message": f"[Adaptive Voice] {exc}"}, args.json)
+        return 2
+    return _print_result(result, args.json)
+
+
+STATE_ACTIONS = ("show", "set", "clear", "prune", "timeline")
+
+
+def _run_state(
+    args: argparse.Namespace, parser: argparse.ArgumentParser, rest: list[str],
+) -> int:
+    sub = (rest[0] if rest else "show").strip()
+    if sub not in STATE_ACTIONS:
+        parser.error(f"state 需要子命令：{', '.join(STATE_ACTIONS)}")
+    if profile_memory is None:
+        message = "[Adaptive Voice] 实时状态不可用：缺少 profile_memory.py。"
+        _print_result({"persisted": False, "error": message, "message": message}, args.json)
+        return 2
+    home = Path(args.home).expanduser() if args.home else None
+    root = profile_root(home)
+    try:
+        if sub == "show":
+            items = profile_memory.active_states(root, include_expired=args.include_expired)
+            block = profile_memory.format_live_state_block(root)
+            if args.include_expired and items and not block:
+                block = "\n".join(
+                    f"- [{it['slot']}] {it['value']}（{'已过期' if it.get('expired') else '有效'}）"
+                    for it in items
+                )
+            result = {
+                "persisted": False,
+                "states": items,
+                "message": block or "当前没有有效期内的实时状态。",
+            }
+        elif sub == "set":
+            slot = args.slot or (rest[1] if len(rest) > 1 else "")
+            val = args.value or (" ".join(rest[2:]) if len(rest) > 2 else "")
+            if not (slot and val):
+                parser.error("state set 需要 --slot 和 --value")
+            entry = profile_memory.set_state(root, slot, val, ttl_days=args.ttl, source="cli")
+            result = {
+                "persisted": True,
+                "state": entry,
+                "message": (
+                    f"[Adaptive Voice] 实时状态已更新：{entry['label']} = {entry['value']}"
+                    f"（有效期 {entry['ttl_days']:g} 天，到期自动失效）"
+                ),
+            }
+        elif sub == "clear":
+            slot = args.slot or (rest[1] if len(rest) > 1 else "")
+            outcome = profile_memory.clear_state(root, slot)
+            result = {
+                "persisted": True,
+                **outcome,
+                "message": f"[Adaptive Voice] 已清除实时状态：{', '.join(outcome['cleared']) or '无匹配项'}",
+            }
+        elif sub == "prune":
+            outcome = profile_memory.prune_expired_states(root)
+            result = {
+                "persisted": bool(outcome["pruned"]),
+                **outcome,
+                "message": f"[Adaptive Voice] 已清理过期状态 {len(outcome['pruned'])} 项，剩余 {outcome['remaining']} 项。",
+            }
+        else:  # timeline
+            lines = profile_memory.recent_timeline(root, limit=args.limit)
+            result = {
+                "persisted": False,
+                "timeline": lines,
+                "message": "\n".join(lines) if lines else "暂无状态演进时间线。",
             }
     except (CandidateError, ValueError) as exc:
         _print_result({"persisted": False, "error": str(exc),

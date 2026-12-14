@@ -2,25 +2,38 @@
 
 单独下载即可切换 `normal`、`eli5`、`expert`、`adaptive` 四种输出风格，不依赖 AgentRelay。接入 AgentRelay 后，install、Web、自然语言、命令和 skill 可共用 `voice.mode`。
 
-## 单独安装
+## 一键初始化（支持 macOS / Linux / Windows，脱离 AgentRelay 独立运行）
 
-复制整个目录到宿主的 skills 目录。支持命令文件时，再复制 `commands/adaptive-voice.md`：
-
-- Claude：`~/.claude/commands/adaptive-voice.md`，使用 `/adaptive-voice eli5`；也可明确 `@adaptive-voice` 调用 skill。
-- Codex：`~/.codex/prompts/adaptive-voice.md`，使用 `/adaptive-voice eli5`；也可明确 `$adaptive-voice` 调用 skill。
-- Pi：放到 `~/.pi/agent/skills/adaptive-voice`，按宿主的 skill 调用方式使用。
-
-也可以直接告诉 Agent：“用大白话并举例”“专业点”“恢复正常输出”。
+直接克隆或下载本目录后，运行一行脚本即可完成三端（Codex / Claude Code / Antigravity）安装、共享画像目录初始化、Hook 注册与协议自检：
 
 ```bash
-python /path/to/adaptive-voice/scripts/voice_mode.py show
-python /path/to/adaptive-voice/scripts/voice_mode.py set eli5
-python /path/to/adaptive-voice/scripts/voice_mode.py set expert
-python /path/to/adaptive-voice/scripts/voice_mode.py set adaptive
-python /path/to/adaptive-voice/scripts/voice_mode.py clear
+# macOS / Linux
+./init.sh
+
+# Windows（CMD / PowerShell）
+init.bat
+
+# 自定义目标或导入已有画像
+python3 install.py --targets codex,claude,antigravity --shared-home ~/.adaptive-voice --init-mode adaptive --import-profile /path/to/default.md --verify
+
+# 跨平台一键体检
+python3 install.py --shared-home ~/.adaptive-voice --doctor
 ```
 
-独立模式存于 skill 的 `scripts/voice_mode.json`。如需其他位置，设置 `ADAPTIVE_VOICE_HOME` 环境变量。独立版不生成 AgentRelay 加密配置，不声称拥有 AgentRelay 的 Web 或 Hook。
+> 升级绝不覆盖已有画像或软链接；若检测到某宿主已装 AgentRelay 主 Hook，默认自动让位避免重复注入（强行接管加 `--force-hook`）。
+
+也可以手动复制整个目录到宿主的 skills 目录，直接用 CLI 管理风格与三层人物画像：
+
+```bash
+python3 /path/to/adaptive-voice/scripts/voice_mode.py show
+python3 /path/to/adaptive-voice/scripts/voice_mode.py set adaptive
+python3 /path/to/adaptive-voice/scripts/voice_mode.py state set --slot health --value "眼睛有点干" --ttl 3
+python3 /path/to/adaptive-voice/scripts/voice_mode.py state show
+python3 /path/to/adaptive-voice/scripts/voice_mode.py learn pending
+python3 /path/to/adaptive-voice/scripts/voice_mode.py clear
+```
+
+独立模式保存在 `voice_mode.json`，画像与实时状态保存在 `profiles/`；通过 `--shared-home ~/.adaptive-voice` 或 `ADAPTIVE_VOICE_HOME` 环境变量可让多宿主共用同一份大脑。
 
 ## 随 AgentRelay 安装
 
