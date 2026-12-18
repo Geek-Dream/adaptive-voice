@@ -15,6 +15,7 @@ try:
         automation_store,
         code_audit_store,
         memory_engine,
+        memory_installer,
         memory_queue_daemon,
         memory_web_ui,
         neural_portrait,
@@ -24,6 +25,7 @@ except ImportError:
     import automation_store  # type: ignore[no-redef]
     import code_audit_store  # type: ignore[no-redef]
     import memory_engine  # type: ignore[no-redef]
+    import memory_installer  # type: ignore[no-redef]
     import memory_queue_daemon  # type: ignore[no-redef]
     import memory_web_ui  # type: ignore[no-redef]
     import neural_portrait  # type: ignore[no-redef]
@@ -46,6 +48,7 @@ def build_snapshot(base_dir: Path | None = None) -> dict[str, Any]:
         "daemon": daemon,
         "agents": agents,
         "automations": automation_store.load_automations(root),
+        "install_status": memory_installer.get_install_status(base_dir=root),
         "counts": {
             "memories": len(memory_engine.load_items(root)),
             "trash": len(memory_engine.load_trash(root)),
@@ -335,6 +338,22 @@ def create_server(
                 elif parsed.path == "/api/automations/delete":
                     ok = automation_store.delete_automation(str(data.get("id") or ""), base_dir=root)
                     self._send({"ok": ok, "items": automation_store.load_automations(root)})
+                elif parsed.path == "/api/install/setup":
+                    targets = data.get("targets") if isinstance(data.get("targets"), list) else ["claude", "codex"]
+                    start_d = bool(data.get("start_daemon", True))
+                    res = memory_installer.install_memory_skill(
+                        targets=[str(t).strip().lower() for t in targets if str(t).strip()],
+                        base_dir=root,
+                        start_daemon=start_d,
+                    )
+                    res["install_status"] = memory_installer.get_install_status(base_dir=root)
+                    self._send(res)
+                elif parsed.path == "/api/install/uninstall":
+                    mode = str(data.get("mode") or "pause_write").strip().lower()
+                    keep_read = bool(data.get("keep_read", True))
+                    res = memory_installer.uninstall_memory_skill(mode, keep_read=keep_read, base_dir=root)
+                    res["install_status"] = memory_installer.get_install_status(base_dir=root)
+                    self._send(res)
                 elif parsed.path == "/api/agent/toggle":
                     res = memory_engine.toggle_agent_memory(
                         str(data.get("agent_id") or ""),

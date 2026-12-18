@@ -187,6 +187,7 @@ th{{color:var(--muted);font-weight:500}}
         <button class="pill clickable path-pill" id="top-path-pill" onclick="copyStoragePath()" title="点击复制本地记忆存储目录">📁 ...</button>
         <button class="btn sm" onclick="refreshAll()">刷新</button>
         <button class="btn sm ok" onclick="exportBundle()">导出备份</button>
+        <button class="btn sm" id="gear-btn" onclick="openSetupModal(false)" title="安装 / 重装 / 卸载与 Agent 接入管理">⚙️</button>
       </div>
     </header>
 
@@ -658,6 +659,69 @@ th{{color:var(--muted);font-weight:500}}
     <div class="row" style="justify-content:flex-end">
       <button class="btn" onclick="closeModal('audit-modal')">取消</button>
       <button class="btn primary" onclick="submitAudit()">保存留痕</button>
+    </div>
+  </div>
+</div>
+
+<!-- ⚙️ 首次安装向导 / 右上角齿轮（重装 · 删除 · Agent 管理）弹窗 -->
+<div class="modal-mask" id="setup-modal">
+  <div class="modal wide">
+    <div class="card-head">
+      <div>
+        <h3 id="setup-modal-title" style="margin:0">⚙️ 系统安装、重装与卸载管理</h3>
+        <div id="setup-modal-sub" class="muted">勾选要接入的 Agent 宿主，一键安装或无损重装；也可在此停写或彻底卸载。</div>
+      </div>
+      <button class="btn sm" id="setup-close-btn" onclick="closeModal('setup-modal')">关闭</button>
+    </div>
+
+    <div id="setup-wizard-steps" class="row" style="margin-bottom:14px;display:none">
+      <span class="badge ok" id="wiz-s1">① 选择接入 Agent</span>
+      <span class="muted">→</span>
+      <span class="badge" id="wiz-s2">② 注册 Hook &amp; 启动守护</span>
+      <span class="muted">→</span>
+      <span class="badge" id="wiz-s3">③ 完成进入工作台</span>
+    </div>
+
+    <div class="sec-label">选择要接入的 Agent 宿主（自动探测本机已安装项）</div>
+    <div id="setup-hosts-grid" class="grid-2" style="margin-bottom:14px"></div>
+    <div class="row" style="justify-content:space-between;margin-bottom:14px">
+      <label class="sw sm ok-sw"><input type="checkbox" id="setup-start-daemon" checked><span class="sw-track"></span><span>安装后自动启动轻量异步写入队列守护</span></label>
+      <button class="btn primary" id="setup-install-btn" onclick="runWebSetup()">一键安装 / 无损重装</button>
+    </div>
+    <div id="setup-result-box" class="note-box" style="display:none;border-color:var(--accent2);background:rgba(56,211,159,.1)"></div>
+
+    <div id="setup-danger-zone" style="margin-top:16px">
+      <div class="sec-label" style="color:#ff9ba8">停用、移除与彻底删除</div>
+      <div class="list-item">
+        <div class="list-item-head">
+          <div>
+            <strong>暂停写入（只读模式）</strong>
+            <div class="muted">停用队列守护与写入 Hook，保留所有历史记忆与读取能力。</div>
+          </div>
+          <button class="btn sm" onclick="runWebUninstall('pause_write', true)">暂停写入</button>
+        </div>
+      </div>
+      <div class="list-item">
+        <div class="list-item-head">
+          <div>
+            <strong>移除外装（保留读取与本地数据）</strong>
+            <div class="muted">停止写入并解除安装清单，历史记忆文件完好留在本地。</div>
+          </div>
+          <div class="row">
+            <button class="btn sm" onclick="runWebUninstall('remove', true)">移除但保留读取</button>
+            <button class="btn sm" onclick="runWebUninstall('remove', false)">清 Hook 仅留文件</button>
+          </div>
+        </div>
+      </div>
+      <div class="list-item" style="border-color:rgba(255,92,114,.45)">
+        <div class="list-item-head">
+          <div>
+            <strong style="color:var(--danger)">彻底根除（不可恢复）</strong>
+            <div class="muted">停止守护、清理全部 Hook 与规则块，并永久删除本地记忆数据目录。</div>
+          </div>
+          <button class="btn sm danger" onclick="confirmWebPurgeAll()">彻底根除</button>
+        </div>
+      </div>
     </div>
   </div>
 </div>
@@ -1605,8 +1669,98 @@ async function closeConsole(){{
   document.body.innerHTML = '<div style="padding:64px;text-align:center"><h2>本地 Web 配置服务已安全关闭</h2><p style="color:#9aa8cf">异步记忆队列守护按你的设置独立运行，可直接关闭此标签页。</p></div>';
 }}
 
+function openSetupModal(isFirstRun){{
+  const st = SNAP.install_status || {{}};
+  const hosts = st.detected_hosts || [
+    {{id:'claude', label:'Claude Code', detected:false, hook_supported:true, default_checked:true}},
+    {{id:'codex', label:'Codex', detected:false, hook_supported:true, default_checked:true}},
+    {{id:'antigravity', label:'Antigravity', detected:false, hook_supported:true, default_checked:false}},
+    {{id:'opencode', label:'OpenCode', detected:false, hook_supported:false, default_checked:false}}
+  ];
+  const savedTargets = new Set(st.targets || []);
+  $('#setup-modal-title').textContent = isFirstRun ? '🚀 欢迎首次使用 Adaptive Memory · 一步步快速安装' : '⚙️ 系统安装、重装与卸载管理';
+  $('#setup-modal-sub').textContent = isFirstRun
+    ? '检测到你是首次启动，请确认下方自动勾选的 Agent 宿主，点击一键安装即可进入主工作台。'
+    : `当前状态：${{st.installed ? '已安装（' + (st.targets||[]).join(', ') + '）' : '尚未安装'}} · 重装绝不删除已有记忆数据。`;
+  $('#setup-wizard-steps').style.display = isFirstRun ? 'flex' : 'none';
+  $('#setup-danger-zone').style.display = isFirstRun ? 'none' : 'block';
+  $('#setup-install-btn').textContent = isFirstRun ? '🚀 开始安装并进入工作台' : '🔄 无损重装 / 更新接入';
+  $('#setup-result-box').style.display = 'none';
+
+  $('#setup-hosts-grid').innerHTML = hosts.map(h=>{{
+    const checked = savedTargets.size ? savedTargets.has(h.id) : !!h.default_checked;
+    return `<div class="list-item" style="margin-bottom:0">
+      <div class="list-item-head">
+        <div>
+          <strong>${{esc(h.label)}}</strong>
+          <span class="badge ${{h.detected?'ok':''}}">${{h.detected?'本机已检测到':'未检测到'}}</span>
+          <div class="muted">${{h.hook_supported?'支持三事件 Hook + 规则同步':'支持规则协议同步'}}</div>
+        </div>
+        <label class="sw sm ok-sw"><input type="checkbox" class="setup-host-chk" value="${{esc(h.id)}}" ${{checked?'checked':''}}><span class="sw-track"></span></label>
+      </div>
+    </div>`;
+  }}).join('');
+  openModal('setup-modal');
+}}
+
+async function runWebSetup(){{
+  const targets = [...document.querySelectorAll('.setup-host-chk:checked')].map(el=>el.value);
+  if(!targets.length){{ toast('请至少勾选一个要接入的 Agent'); return; }}
+  const btn = $('#setup-install-btn');
+  btn.disabled = true;
+  const orig = btn.textContent;
+  btn.textContent = '正在安装并注册 Hook...';
+  if($('#wiz-s2')) $('#wiz-s2').className = 'badge ok';
+  try{{
+    const res = await api('/api/install/setup', {{method:'POST', body:JSON.stringify({{
+      targets, start_daemon: $('#setup-start-daemon').checked
+    }})}});
+    SNAP.install_status = res.install_status;
+    if($('#wiz-s3')) $('#wiz-s3').className = 'badge ok';
+    const box = $('#setup-result-box');
+    box.style.display = 'block';
+    box.innerHTML = `✅ 安装/重装完成！已接入：<strong>${{esc(targets.join(', '))}}</strong>，存储目录：<code>${{esc(res.storage_dir)}}</code>。请重启对应 Agent 会话使新 Hook 生效。`;
+    await refreshAll();
+    toast('🎉 安装/重装完成');
+    if($('#setup-wizard-steps').style.display !== 'none'){{
+      setTimeout(()=>closeModal('setup-modal'), 1400);
+    }}
+  }}catch(e){{
+    toast('安装失败：'+e.message);
+  }}finally{{
+    btn.disabled = false;
+    btn.textContent = orig;
+  }}
+}}
+
+async function runWebUninstall(mode, keepRead){{
+  try{{
+    const res = await api('/api/install/uninstall', {{method:'POST', body:JSON.stringify({{mode, keep_read:keepRead}})}});
+    SNAP.install_status = res.install_status;
+    toast(res.message || '操作已完成');
+    await refreshAll();
+    closeModal('setup-modal');
+  }}catch(e){{ toast('操作失败：'+e.message); }}
+}}
+
+function confirmWebPurgeAll(){{
+  closeModal('setup-modal');
+  askDangerConfirm({{
+    title: '🚨 彻底根除记忆系统与全部本地数据',
+    desc: '此操作将停止异步队列守护、清理所有 Agent Hook 与规则块，并永久删除本地全部记忆与人物肖像数据目录（不可撤销）！请确认您已导出备份或确认放弃所有数据。',
+    seconds: 8,
+    onConfirm: async ()=>{{
+      await runWebUninstall('purge_all', false);
+    }},
+    onCancel: ()=>{{}}
+  }});
+}}
+
 renderTopStatus();
 renderPortrait();
+if(!SNAP.install_status || !SNAP.install_status.installed){{
+  setTimeout(()=>openSetupModal(true), 220);
+}}
 </script>
 </body>
 </html>

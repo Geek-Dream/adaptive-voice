@@ -376,6 +376,8 @@ class WebServerAndInstallerTests(unittest.TestCase):
                 self.assertIn("queue-modal", html)
                 self.assertIn("mem-detail-modal", html)
                 self.assertIn("sub-automations", html)
+                self.assertIn("gear-btn", html)
+                self.assertIn("setup-modal", html)
                 self.assertNotIn("深夜关怀开始", html)
                 self.assertNotIn("低优先级听歌建议", html)
 
@@ -463,6 +465,26 @@ class WebServerAndInstallerTests(unittest.TestCase):
             final_text = claude_cfg.read_text(encoding="utf-8")
             self.assertIn("keep-third-party", final_text)
             self.assertNotIn("adaptive_memory_hook.py", final_text)
+
+    def test_run_launcher_menu_defaults_to_web_and_selects_agents(self) -> None:
+        import importlib.machinery
+        import importlib.util
+
+        loader = importlib.machinery.SourceFileLoader("run_launcher_mod", str(REPO_ROOT / "run"))
+        spec = importlib.util.spec_from_loader("run_launcher_mod", loader)
+        assert spec is not None
+        run_mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(run_mod)
+
+        # 直接回车默认打开 Web
+        self.assertEqual(run_mod._choose_action(False, input_fn=lambda _: ""), "web")
+        self.assertEqual(run_mod._choose_action(True, input_fn=lambda _: "1"), "install")
+        self.assertEqual(run_mod._choose_action(True, input_fn=lambda _: "2"), "reinstall")
+        self.assertEqual(run_mod._choose_action(True, input_fn=lambda _: "3"), "uninstall")
+
+        # 编号勾选 Agent
+        selected = run_mod._prompt_select_agents(input_fn=lambda _: "1,2")
+        self.assertEqual(selected, ["claude", "codex"])
 
 
 if __name__ == "__main__":

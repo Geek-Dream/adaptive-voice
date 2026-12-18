@@ -321,6 +321,30 @@ def uninstall_memory_skill(
     }
 
 
+def detect_local_hosts(home: Path | None = None) -> list[dict[str, Any]]:
+    """自动检测本机已安装的主流 Agent 宿主，供安装向导自动预勾选。"""
+    base = Path(home).expanduser() if home is not None else Path.home()
+    candidates = [
+        {"id": "claude", "label": "Claude Code", "dir": base / ".claude", "hook_supported": True},
+        {"id": "codex", "label": "Codex", "dir": base / ".codex", "hook_supported": True},
+        {"id": "antigravity", "label": "Antigravity", "dir": base / ".gemini" / "config", "hook_supported": True},
+        {"id": "opencode", "label": "OpenCode", "dir": base / ".config" / "opencode", "hook_supported": False},
+    ]
+    out: list[dict[str, Any]] = []
+    for c in candidates:
+        detected = c["dir"].exists()
+        out.append(
+            {
+                "id": c["id"],
+                "label": c["label"],
+                "detected": detected,
+                "hook_supported": c["hook_supported"],
+                "default_checked": detected or c["id"] in {"claude", "codex"},
+            }
+        )
+    return out
+
+
 def get_install_status(home: Path | None = None, base_dir: Path | None = None) -> dict[str, Any]:
     mp = manifest_path(home)
     mf = _read_json_obj(mp) if mp.is_file() else {}
@@ -332,6 +356,8 @@ def get_install_status(home: Path | None = None, base_dir: Path | None = None) -
         "installed": installed,
         "manifest": mf,
         "storage_dir": str(root),
+        "targets": list(mf.get("targets") or []),
+        "detected_hosts": detect_local_hosts(home),
         "write_enabled": bool(cfg.get("write_enabled", False)) if installed else False,
         "read_enabled": bool(cfg.get("read_enabled", False)),
         "daemon_running": bool(daemon.get("running")),

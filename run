@@ -1,34 +1,150 @@
 #!/usr/bin/env python3
-"""极简一键启动入口：运行 `python3 run` 即可启动 Adaptive Memory 双栏 Web 控制台并确保异步守护在线。"""
+"""极简一键入口：直接运行 `python3 run` 即可完成安装、重装、删除或打开 Web 工作台。
+
+默认直接回车即打开 Web：
+- 首次启动（尚未安装）时，Web 会自动弹出 3 步安装向导；
+- 已安装时直接进入主工作台，右上角 ⚙️ 齿轮随时可重装或卸载。
+"""
 from __future__ import annotations
 
 import argparse
 import sys
 from pathlib import Path
+from typing import Callable
 
 ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from scripts import memory_queue_daemon, memory_web_server  # noqa: E402
+from scripts import memory_installer, memory_queue_daemon, memory_web_server  # noqa: E402
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Adaptive Memory 一键启动（python3 run）")
-    parser.add_argument("--port", type=int, default=0, help="指定监听端口（默认自动分配空闲端口）")
-    parser.add_argument("--no-browser", action="store_true", help="不自动打开浏览器")
-    parser.add_argument("--no-daemon", action="store_true", help="不自动拉起异步队列守护")
-    args = parser.parse_args(argv)
+def _prompt_select_agents(input_fn: Callable[[str], str] = input) -> list[str]:
+    """交互式勾选要接入的 Agent（自动探测本机已安装项，回车即采用默认勾选）。"""
+    hosts = memory_installer.detect_local_hosts()
+    default_ids = [h["id"] for h in hosts if h["default_checked"]] or ["claude", "codex"]
+    print("\n可接入的 Agent 列表（带 * 为本机自动检测到并默认勾选）：")
+    for idx, h in enumerate(hosts, 1):
+        mark = "*" if h["id"] in default_ids else " "
+        tag = "本机已检测到" if h["detected"] else "未检测到"
+        print(f"  {idx}. [{mark}] {h['label']} ({h['id']}) — {tag}")
+    raw = str(input_fn(f"输入编号或名称（逗号分隔，直接回车默认 {','.join(default_ids)}）：")).strip()
+    if not raw:
+        return default_ids
+    chosen: list[str] = []
+    id_by_idx = {str(i): h["id"] for i, h in enumerate(hosts, 1)}
+    valid_ids = {h["id"] for h in hosts}
+    for token in raw.replace("，", ",").replace(" ", ",").split(","):
+        tok = token.strip().lower()
+        if not tok:
+            continue
+        aid = id_by_idx.get(tok) or (tok if tok in valid_ids else "")
+        if aid and aid not in chosen:
+            chosen.append(aid)
+    return chosen or default_ids
 
-    if not args.no_daemon:
+
+def _choose_action(installed: bool, input_fn: Callable[[str], str] = input) -> str:
+    """4 选 1 极简主菜单，直接回车默认选 4（打开 Web）。"""
+    state_txt = "已安装" if installed else "未安装（打开 Web 会自动弹出一步步安装向导）"
+    print(f"\nAdaptive Memory · 状态：{state_txt}")
+    print("  1. 安装（选择 Agent 并接入记忆与肖像系统）")
+    print("  2. 重装（无损更新 Hook 与配置，保留全部记忆）")
+    print("  3. 删除 / 卸载")
+    print("  4. 打开 Web 工作台（默认，直接回车）")
+    while True:
         try:
-            st = memory_queue_daemon.daemon_status()
-            if not st.get("running"):
+            ans = str(input_fn("输入 1 / 2 / 3 / 4（回车默认 4）：")).strip()
+        except EOFError:
+            return "web"
+        if ans in {"", "4"}:
+            return "web"
+        if ans == "1":
+            return "install"
+        if ans == "2":
+            return "reinstall"
+        if ans == "3":
+            return "uninstall"
+        print("[提示] 请输入 1、2、3 或 4，或直接回车打开 Web。")
+
+
+def _run_uninstall_flow(input_fn: Callable[[str], str] = input) -> int:
+    print("\n请选择删除 / 卸载方式：")
+    print("  1. 仅关闭写入（只读模式，保留所有记忆与读取权限）")
+    print("  2. 移除外装 Skill（保留记忆读取权限与本地数据）")
+    print("  3. 清理全部 Hook 与规则（仅保留本地数据文件不删）")
+    print("  4. 彻底根除（停止守护、删 Hook 与规则，并永久删除本地全部记忆数据）")
+    try:
+        ans = str(input_fn("输入 1 / 2 / 3 / 4（回车取消）：")).strip()
+    except EOFError:
+        return 0
+    if not ans:
+        print("已取消。")
+        return 0
+    if ans == "1":
+        res = memory_installer.uninstall_memory_skill("pause_write")
+    elif ans == "2":
+        res = memory_installer.uninstall_memory_skill("remove", keep_read=True)
+    elif ans == "3":
+        res = memory_installer.uninstall_memory_skill("remove", keep_read=False)
+    elif ans == "4":
+        confirm = str(input_fn("⚠️ 高危确认：将永久删除本地记忆数据，请输入 YES 继续：")).strip()
+        if confirm != "YES":
+            print("已取消彻底根除。")
+            return 0
+        res = memory_installer.uninstall_memory_skill("purge_all")
+    else:
+        print("输入无效，已取消。")
+        return 0
+    print(f"[完成] {res.get('message')}")
+    return 0
+
+
+def _open_web(port: int, no_browser: bool, no_daemon: bool) -> int:
+    st = memory_installer.get_install_status()
+    if st.get("installed") and not no_daemon:
+        try:
+            if not memory_queue_daemon.daemon_status().get("running"):
                 memory_queue_daemon.start_daemon()
         except Exception:
             pass
+    memory_web_server.run_web_console(port=port, open_browser=not no_browser)
+    return 0
 
-    memory_web_server.run_web_console(port=args.port, open_browser=not args.no_browser)
+
+def main(argv: list[str] | None = None, *, input_fn: Callable[[str], str] = input) -> int:
+    parser = argparse.ArgumentParser(description="Adaptive Memory 极简入口（python3 run）")
+    parser.add_argument("--web", action="store_true", help="跳过菜单直接打开 Web 工作台")
+    parser.add_argument("--port", type=int, default=0, help="指定 Web 端口（默认随机）")
+    parser.add_argument("--no-browser", action="store_true", help="不自动打开浏览器")
+    parser.add_argument("--no-daemon", action="store_true", help="不自动拉起异步守护")
+    args = parser.parse_args(argv)
+
+    if args.web or not sys.stdin.isatty():
+        return _open_web(args.port, args.no_browser, args.no_daemon)
+
+    st = memory_installer.get_install_status()
+    action = _choose_action(bool(st.get("installed")), input_fn=input_fn)
+
+    if action == "web":
+        return _open_web(args.port, args.no_browser, args.no_daemon)
+
+    if action in {"install", "reinstall"}:
+        targets = _prompt_select_agents(input_fn=input_fn)
+        res = memory_installer.install_memory_skill(targets=targets, start_daemon=not args.no_daemon)
+        print(f"\n[完成] 已{'重装' if action == 'reinstall' else '安装'}记忆系统 -> 接入：{', '.join(targets)}")
+        print(f"[目录] {res.get('storage_dir')}（重启对应 Agent 即可生效）")
+        try:
+            open_now = str(input_fn("是否立即打开 Web 工作台？回车默认打开，输入 n 退出：")).strip().lower()
+        except EOFError:
+            open_now = "n"
+        if open_now not in {"n", "no"}:
+            return _open_web(args.port, args.no_browser, args.no_daemon)
+        return 0
+
+    if action == "uninstall":
+        return _run_uninstall_flow(input_fn=input_fn)
+
     return 0
 
 

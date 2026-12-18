@@ -6,17 +6,15 @@
 - **与 AgentRelay 解耦**：可独立安装，也可作为外装 Skill 挂载到 AgentRelay（安装后自动激活启动菜单「选项 3」独立记忆配置入口，支持停写只读、移除保留读取、或彻底根除）。
 
 ```bash
-# 安装神经网记忆系统到 Claude Code + Codex（自动注册三事件 Hook 并启动异步队列守护）
-python3 install.py --targets claude,codex --memory
-
-# 启动独立双栏 Web 管理控制台（人物肖像图谱 + 全局记忆中心）
-python3 install.py --web
-
-# 三档安全停用/卸载
-python3 install.py --uninstall-memory pause_write   # 仅关闭写入，保留只读与全部数据
-python3 install.py --uninstall-memory remove        # 移除外装 Skill，保留读取权限与数据
-python3 install.py --uninstall-memory purge_all     # 彻底根除 Skill、Hook 与本地数据
+# 唯一命令：一键启动（直接回车默认打开 Web；首次运行自动弹一步步安装向导，右上角 ⚙️ 随时重装或删除）
+python3 run
 ```
+
+运行 `python3 run` 后提供 4 选 1 菜单（直接回车默认选 `4` 打开 Web）：
+1. **安装**：自动探测本机已装 Agent（Claude Code / Codex / Antigravity / OpenCode），回车或输编号勾选接入；
+2. **重装**：无损更新 Hook 与配置，绝不删已有记忆；
+3. **删除 / 卸载**：支持仅停写只读、移除保留读取、或彻底根除；
+4. **打开 Web 工作台（默认）**：首次未安装时自动弹窗引导安装，之后直接进主工作台，右上角 ⚙️ 齿轮随时重装或卸载。
 
 ## 一键初始化（支持 macOS / Linux / Windows，脱离 AgentRelay 独立运行）
 
