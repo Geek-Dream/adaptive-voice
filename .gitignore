@@ -13,3 +13,4 @@ profiles/.*.last-backup
 profiles/agents/*.md
 !profiles/agents/codex.example.md
 scripts/voice_mode.json
+!run

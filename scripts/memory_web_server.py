@@ -168,10 +168,6 @@ def create_server(
                 data = self._body()
                 if parsed.path == "/api/memory":
                     item = memory_engine.upsert_item(data, base_dir=root)
-                    try:
-                        neural_portrait.sync_memory_item_to_graph(item, base_dir=root)
-                    except Exception:
-                        pass
                     self._send({"ok": True, "item": item})
                 elif parsed.path == "/api/memory/patch":
                     item = memory_engine.patch_item(str(data.get("id") or ""), data, base_dir=root)
@@ -224,9 +220,14 @@ def create_server(
                         "portrait": neural_portrait.load_portrait(root),
                         "graph": neural_portrait.load_graph(root),
                     })
-                elif parsed.path == "/api/graph/sync-memories":
-                    res = neural_portrait.sync_all_memories_to_graph(base_dir=root)
-                    self._send(res)
+                elif parsed.path == "/api/graph/chain":
+                    nodes_spec = data.get("nodes") if isinstance(data.get("nodes"), list) else []
+                    cross_links = data.get("cross_links") if isinstance(data.get("cross_links"), list) else []
+                    res = neural_portrait.upsert_topology_chain(nodes_spec, cross_links=cross_links, base_dir=root)
+                    self._send({"ok": True, **res})
+                elif parsed.path == "/api/graph/purge-business":
+                    res = neural_portrait.purge_non_portrait_nodes(base_dir=root)
+                    self._send({"ok": True, **res})
                 elif parsed.path == "/api/portrait/music/delete":
                     ok = neural_portrait.delete_music_track(str(data.get("id") or ""), base_dir=root)
                     self._send({"ok": ok, "portrait": neural_portrait.load_portrait(root)})

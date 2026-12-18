@@ -331,10 +331,31 @@ class PortraitGraphAndDualLedgerTests(unittest.TestCase):
             self.assertFalse(toggled["enabled"])
             self.assertTrue(automation_store.delete_automation(at["id"], base_dir=root))
 
-            # 4. 全部记忆一键同步到神经网图谱
-            memory_engine.upsert_item({"title": "dcm-web-v2 前端打包", "category": "project", "content": "yarn pack:war"}, base_dir=root)
-            sync_res = neural_portrait.sync_all_memories_to_graph(base_dir=root)
-            self.assertGreaterEqual(sync_res["synced"], 1)
+            # 4. 人物肖像多跳网状拓扑（王先森 -> 朋友 -> 朋友1/朋友2 -> 搞笑图片/玩游戏，且朋友1 <-> 朋友2 互相认识）
+            # 同时验证严禁将代码/业务类节点混入人物肖像拓扑
+            with self.assertRaises(ValueError):
+                neural_portrait.upsert_graph_node(label="Excel 导出报错修复", kind="project", base_dir=root)
+
+            ch1 = neural_portrait.upsert_topology_chain(
+                [
+                    {"label": "朋友", "kind": "group", "relation": "社交圈"},
+                    {"label": "朋友1", "kind": "person", "relation": "朋友"},
+                    {"label": "搞笑图片", "kind": "interaction", "relation": "发来"},
+                ],
+                base_dir=root,
+            )
+            self.assertFalse(ch1["skipped"])
+            ch2 = neural_portrait.upsert_topology_chain(
+                [
+                    {"label": "朋友", "kind": "group", "relation": "社交圈"},
+                    {"label": "朋友2", "kind": "person", "relation": "朋友"},
+                    {"label": "玩游戏", "kind": "interest", "relation": "喊我一起"},
+                ],
+                cross_links=[{"source_label": "朋友1", "target_label": "朋友2", "relation": "互相认识"}],
+                base_dir=root,
+            )
+            self.assertEqual(len(ch2["cross_edges"]), 1)
+            self.assertEqual(ch2["cross_edges"][0]["relation"], "互相认识")
 
 
 class WebServerAndInstallerTests(unittest.TestCase):

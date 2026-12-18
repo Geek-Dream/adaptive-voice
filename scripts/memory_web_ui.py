@@ -54,7 +54,7 @@ button,input,select,textarea{{font:inherit;color:var(--text)}}
 .path-pill{{max-width:210px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}}
 .dot{{width:8px;height:8px;border-radius:50%;background:var(--accent2);flex-shrink:0}}
 .dot.off{{background:var(--danger)}}
-.content{{padding:20px 24px 64px;max-width:1400px;width:100%}}
+.content{{padding:18px 24px 28px;max-width:1440px;width:100%}}
 .view{{display:none}}.view.active{{display:block}}
 .subtabs{{display:flex;gap:8px;margin-bottom:16px;flex-wrap:wrap}}
 .subtab{{padding:8px 14px;border-radius:9px;border:1px solid var(--line);background:var(--panel);color:var(--muted);cursor:pointer;transition:.15s}}
@@ -119,8 +119,8 @@ svg#neural-svg{{width:100%;height:100%;display:block}}
 .legend-item{{display:inline-flex;align-items:center;gap:5px}}
 .legend-dot{{width:10px;height:10px;border-radius:50%;display:inline-block}}
 
-/* 固定高度紧凑记忆列表（点击弹窗查看详情） */
-.mem-scroll-box{{max-height:540px;overflow-y:auto;padding-right:4px;display:flex;flex-direction:column;gap:8px}}
+/* 固定高度紧凑记忆列表（铺满下方可用空间，点击弹窗查看详情） */
+.mem-scroll-box{{height:calc(100vh - 245px);min-height:580px;overflow-y:auto;padding-right:4px;display:flex;flex-direction:column;gap:8px}}
 .mem-compact{{border:1px solid var(--line);border-radius:10px;padding:11px 14px;background:#121b34;cursor:pointer;transition:border-color .15s,background .15s}}
 .mem-compact:hover{{border-color:#4b67b5;background:#172242}}
 .mem-compact-top{{display:flex;justify-content:space-between;align-items:center;gap:10px}}
@@ -211,15 +211,15 @@ th{{color:var(--muted);font-weight:500}}
         </div>
 
         <div class="grid-2">
-          <!-- 交互式神经网关系图谱 -->
+          <!-- 交互式多跳人物关系拓扑图 -->
           <div class="card">
             <div class="card-head">
               <div>
-                <h3>神经网关联图谱（自动同步 · 可拖拽节点）</h3>
-                <div class="muted">自动关联项目记忆、人际、健康、作息与生活喜好；每 5 秒静默同步新节点。</div>
+                <h3>人物肖像关系拓扑图（纯人际多跳网状 · 可拖拽）</h3>
+                <div class="muted">仅记录与人相关的网状关系（如 朋友→朋友1→搞笑图片，朋友1↔朋友2 互相认识）；绝不混入代码与业务。</div>
               </div>
               <div class="row">
-                <button class="btn sm" onclick="syncMemoriesToGraph()">同步全部记忆</button>
+                <button class="btn sm" onclick="openEdgeModal()">🔗 连接两节点</button>
                 <button class="btn sm primary" onclick="openNodeModal()">+ 新增节点</button>
               </div>
             </div>
@@ -228,12 +228,12 @@ th{{color:var(--muted);font-weight:500}}
             </div>
             <div class="graph-legend">
               <span class="legend-item"><i class="legend-dot" style="background:#5b8cff"></i>用户核心</span>
-              <span class="legend-item"><i class="legend-dot" style="background:#38d39f"></i>人际关系</span>
+              <span class="legend-item"><i class="legend-dot" style="background:#a57bff"></i>关系分组(朋友/家人)</span>
+              <span class="legend-item"><i class="legend-dot" style="background:#38d39f"></i>具体人物</span>
+              <span class="legend-item"><i class="legend-dot" style="background:#39c6e8"></i>互动/事件</span>
+              <span class="legend-item"><i class="legend-dot" style="background:#ff6ec7"></i>兴趣/听歌</span>
               <span class="legend-item"><i class="legend-dot" style="background:#ff5c72"></i>健康关注</span>
               <span class="legend-item"><i class="legend-dot" style="background:#f5b74f"></i>作息习惯</span>
-              <span class="legend-item"><i class="legend-dot" style="background:#ff6ec7"></i>听歌喜好</span>
-              <span class="legend-item"><i class="legend-dot" style="background:#a57bff"></i>项目/资料</span>
-              <span class="legend-item"><i class="legend-dot" style="background:#39c6e8"></i>偏好/事件</span>
             </div>
             <div id="node-inspector" class="list-item" style="margin-top:12px;display:none"></div>
           </div>
@@ -578,27 +578,49 @@ th{{color:var(--muted);font-weight:500}}
 <!-- 新增图谱节点弹窗 -->
 <div class="modal-mask" id="node-modal">
   <div class="modal">
-    <h3 style="margin-top:0">新增神经网节点与关联</h3>
-    <div class="field"><label>节点名称</label><input type="text" id="n-label"></div>
+    <h3 style="margin-top:0">新增人物肖像拓扑节点</h3>
+    <div class="field"><label>节点名称（如：朋友、朋友1、搞笑图片、玩游戏）</label><input type="text" id="n-label"></div>
     <div class="row">
-      <div class="field" style="flex:1"><label>类型</label>
+      <div class="field" style="flex:1"><label>节点类型（仅限与人相关）</label>
         <select id="n-kind">
-          <option value="person">人际关系 (person)</option><option value="health">健康关注 (health)</option>
-          <option value="habit">作息习惯 (habit)</option><option value="music">听歌喜好 (music)</option>
-          <option value="project">项目/资料 (project)</option><option value="document">文档资料 (document)</option>
-          <option value="event">事件 (event)</option><option value="secret">🔒 L2 高敏 (secret)</option>
+          <option value="group">关系分组 (朋友/家人/同事)</option>
+          <option value="person" selected>具体人物 (如朋友1/兄弟)</option>
+          <option value="interaction">人物互动/事件 (如发搞笑图片/喊玩游戏)</option>
+          <option value="interest">兴趣娱乐 (如游戏/电影)</option>
+          <option value="music">听歌喜好</option>
+          <option value="health">健康关注</option>
+          <option value="habit">作息习惯</option>
+          <option value="preference">个人偏好</option>
+          <option value="secret">🔒 L2 高敏个人资料</option>
         </select>
       </div>
       <div class="field" style="flex:1"><label>隐私级别</label>
         <select id="n-level"><option value="L0">L0 通用</option><option value="L1" selected>L1 个人肖像</option><option value="L2">L2 高敏</option></select>
       </div>
     </div>
-    <div class="field"><label>关联到已有节点</label><select id="n-link-to"></select></div>
-    <div class="field"><label>关系名称</label><input type="text" id="n-relation" value="相关于"></div>
+    <div class="field"><label>挂载到上级节点（可多跳，例如挂到「朋友」或「朋友1」下）</label><select id="n-link-to"></select></div>
+    <div class="field"><label>关系名称（如：朋友、发来、一起玩、喜欢）</label><input type="text" id="n-relation" value="关联"></div>
     <div class="field"><label>详情摘要</label><textarea id="n-summary"></textarea></div>
     <div class="row" style="justify-content:flex-end">
       <button class="btn" onclick="closeModal('node-modal')">取消</button>
-      <button class="btn primary" onclick="submitNode()">添加到图谱</button>
+      <button class="btn primary" onclick="submitNode()">添加到拓扑图</button>
+    </div>
+  </div>
+</div>
+
+<!-- 连接任意两个已有节点弹窗（横向互连，如朋友1 <-> 朋友2 互相认识） -->
+<div class="modal-mask" id="edge-modal">
+  <div class="modal">
+    <h3 style="margin-top:0">🔗 建立任意两节点间的拓扑关联</h3>
+    <div class="muted" style="margin-bottom:12px">用于连接不同分支上的节点（例如：朋友1 与 朋友2 互相认识，或 朋友1 关联 玩游戏）。</div>
+    <div class="row">
+      <div class="field" style="flex:1"><label>源节点</label><select id="e-src"></select></div>
+      <div class="field" style="flex:1"><label>目标节点</label><select id="e-dst"></select></div>
+    </div>
+    <div class="field"><label>关系名称（如：互相认识、一起玩、同一群聊）</label><input type="text" id="e-rel" value="互相认识"></div>
+    <div class="row" style="justify-content:flex-end">
+      <button class="btn" onclick="closeModal('edge-modal')">取消</button>
+      <button class="btn primary" onclick="submitEdge()">建立连接</button>
     </div>
   </div>
 </div>
@@ -667,8 +689,9 @@ let dangerLeft = 0;
 let draggingNid = null;
 
 const KIND_COLORS = {{
-  user:'#5b8cff', person:'#38d39f', health:'#ff5c72', habit:'#f5b74f',
-  music:'#ff6ec7', project:'#a57bff', document:'#a57bff', preference:'#39c6e8', event:'#39c6e8', secret:'#ff4260'
+  user:'#5b8cff', group:'#a57bff', person:'#38d39f', interaction:'#39c6e8',
+  interest:'#ff6ec7', music:'#ff6ec7', health:'#ff5c72', habit:'#f5b74f',
+  preference:'#39c6e8', secret:'#ff4260'
 }};
 
 function $(s){{return document.querySelector(s)}}
@@ -951,45 +974,90 @@ function renderPortrait(){{
   renderGraph();
 }}
 
+function computeTopologyLayout(nodes, edges){{
+  const W = 700, H = 430, cx = W/2, cy = H/2;
+  // 1. BFS 计算每个节点到中心用户节点的最短跳数（支持多跳关系拓扑）
+  const adj = {{}};
+  nodes.forEach(n=>{{ adj[n.id] = []; }});
+  edges.forEach(e=>{{
+    if(adj[e.source]) adj[e.source].push(e.target);
+    if(adj[e.target]) adj[e.target].push(e.source);
+  }});
+  const depth = {{ node_user_self: 0 }};
+  const parentOf = {{}};
+  const q = ['node_user_self'];
+  while(q.length){{
+    const cur = q.shift();
+    for(const nb of (adj[cur] || [])){{
+      if(depth[nb] === undefined){{
+        depth[nb] = depth[cur] + 1;
+        parentOf[nb] = cur;
+        q.push(nb);
+      }}
+    }}
+  }}
+  const byDepth = {{}};
+  nodes.forEach(n=>{{
+    const d = depth[n.id] !== undefined ? depth[n.id] : 1;
+    (byDepth[d] = byDepth[d] || []).push(n);
+  }});
+  // 2. 按跳数初始化多环位置（子节点尽量落在父节点外侧扇区）
+  if(!graphCoords['node_user_self']) graphCoords['node_user_self'] = {{x:cx, y:cy}};
+  Object.keys(byDepth).sort((a,b)=>Number(a)-Number(b)).forEach(dStr=>{{
+    const d = Number(dStr);
+    if(d === 0) return;
+    const grp = byDepth[d];
+    grp.forEach((n, idx)=>{{
+      if(graphCoords[n.id]) return;
+      const pid = parentOf[n.id];
+      const pPt = pid && graphCoords[pid];
+      if(d === 1 || !pPt){{
+        const ang = (2 * Math.PI * idx) / Math.max(1, grp.length) - Math.PI/4;
+        graphCoords[n.id] = {{ x: cx + Math.cos(ang)*120, y: cy + Math.sin(ang)*95 }};
+      }}else{{
+        const siblings = grp.filter(x=>parentOf[x.id]===pid);
+        const sIdx = siblings.findIndex(x=>x.id===n.id);
+        const baseAng = Math.atan2(pPt.y - cy, pPt.x - cx);
+        const spread = 0.72;
+        const offset = siblings.length > 1 ? (sIdx - (siblings.length - 1)/2) * spread : 0;
+        const ang = baseAng + offset;
+        const step = d === 2 ? 96 : 82;
+        graphCoords[n.id] = {{
+          x: Math.max(46, Math.min(654, pPt.x + Math.cos(ang)*step)),
+          y: Math.max(36, Math.min(390, pPt.y + Math.sin(ang)*step*0.86))
+        }};
+      }}
+    }});
+  }});
+}}
+
 function renderGraph(){{
   const g = SNAP.graph || {{nodes:[], edges:[]}};
   const svg = $('#neural-svg');
-  const W = 700, H = 430, cx = W/2, cy = H/2;
   const nodes = g.nodes || [];
   const edges = g.edges || [];
-  const nonRoot = nodes.filter(n=>n.id !== 'node_user_self');
-  nodes.forEach((n)=>{{
-    if(!graphCoords[n.id]){{
-      if(n.id === 'node_user_self'){{ graphCoords[n.id] = {{x:cx, y:cy}}; }}
-      else {{
-        const i = nonRoot.findIndex(x=>x.id===n.id);
-        const ang = (2 * Math.PI * i) / Math.max(1, nonRoot.length);
-        const ring = i % 2 === 0 ? 132 : 184;
-        graphCoords[n.id] = {{
-          x: Math.max(46, Math.min(654, cx + Math.cos(ang)*ring*1.25)),
-          y: Math.max(36, Math.min(390, cy + Math.sin(ang)*ring*0.82))
-        }};
-      }}
-    }}
-  }});
+  computeTopologyLayout(nodes, edges);
 
   let edgeSvg = edges.map(e=>{{
     const a = graphCoords[e.source], b = graphCoords[e.target];
     if(!a || !b) return '';
+    const isCross = e.source !== 'node_user_self' && e.target !== 'node_user_self';
     const mx = (a.x+b.x)/2, my = (a.y+b.y)/2;
+    const stroke = isCross ? '#38d39f' : '#3d589e';
+    const dash = isCross ? ' stroke-dasharray="4 3"' : '';
     return `<g>
-      <line x1="${{a.x}}" y1="${{a.y}}" x2="${{b.x}}" y2="${{b.y}}" stroke="#395294" stroke-width="${{Math.min(3.5, 1+(e.weight||1)*0.35)}}" stroke-opacity="0.62"/>
-      <text x="${{mx}}" y="${{my-3}}" fill="#7d94cc" font-size="9.5" text-anchor="middle">${{esc(e.relation)}}</text>
+      <line x1="${{a.x}}" y1="${{a.y}}" x2="${{b.x}}" y2="${{b.y}}" stroke="${{stroke}}" stroke-width="${{Math.min(3.5, 1.2+(e.weight||1)*0.3)}}" stroke-opacity="0.72"${{dash}}/>
+      <text x="${{mx}}" y="${{my-4}}" fill="${{isCross?'#7ee8c4':'#8ea3d9'}}" font-size="10" text-anchor="middle">${{esc(e.relation)}}</text>
     </g>`;
   }}).join('');
 
   let nodeSvg = nodes.map(n=>{{
     const pt = graphCoords[n.id];
     const col = KIND_COLORS[n.kind] || '#39c6e8';
-    const r = n.id==='node_user_self' ? 23 : Math.min(17, 10 + (n.weight||1)*0.5);
+    const r = n.id==='node_user_self' ? 23 : (n.kind==='group' ? 18 : Math.min(16, 11 + (n.weight||1)*0.45));
     return `<g class="g-node" data-nid="${{esc(n.id)}}" style="cursor:grab" onmousedown="startDragNode(event,'${{esc(n.id)}}')" onclick="inspectNode('${{esc(n.id)}}')">
       <circle cx="${{pt.x}}" cy="${{pt.y}}" r="${{r}}" fill="${{col}}" fill-opacity="0.24" stroke="${{col}}" stroke-width="2"/>
-      <text x="${{pt.x}}" y="${{pt.y+r+13}}" fill="#e9eefc" font-size="10.8" text-anchor="middle">${{esc(n.label)}}</text>
+      <text x="${{pt.x}}" y="${{pt.y+r+13}}" fill="#e9eefc" font-size="11" text-anchor="middle">${{esc(n.label)}}</text>
     </g>`;
   }}).join('');
   svg.innerHTML = edgeSvg + nodeSvg;
@@ -1019,11 +1087,24 @@ function inspectNode(nid){{
   </div><div class="list-item-body">${{esc(n.summary || '暂无详细说明')}}</div>`;
 }}
 
-async function syncMemoriesToGraph(){{
-  const r = await api('/api/graph/sync-memories', {{method:'POST', body:'{{}}'}});
-  SNAP.graph = r.graph;
-  renderGraph();
-  toast(`🧠 已同步 ${{r.synced}} 条记忆到神经网图谱`);
+function openEdgeModal(){{
+  const opts = (SNAP.graph.nodes||[]).map(n=>`<option value="${{esc(n.id)}}">${{esc(n.label)}} (${{esc(n.kind)}})</option>`).join('');
+  $('#e-src').innerHTML = opts;
+  $('#e-dst').innerHTML = opts;
+  $('#e-rel').value = '互相认识';
+  openModal('edge-modal');
+}}
+
+async function submitEdge(){{
+  try{{
+    const src = $('#e-src').value, dst = $('#e-dst').value, rel = $('#e-rel').value;
+    if(src === dst) throw new Error('源节点和目标节点不能相同');
+    const r = await api('/api/graph/edge', {{method:'POST', body:JSON.stringify({{source:src, target:dst, relation:rel}})}});
+    SNAP.graph = r.graph;
+    closeModal('edge-modal');
+    renderGraph();
+    toast('🔗 已建立跨节点拓扑连接');
+  }}catch(e){{ toast('连接失败：'+e.message); }}
 }}
 
 async function deleteNode(nid){{

@@ -36,6 +36,7 @@ def main(argv: list[str] | None = None) -> int:
             "memory_upsert",
             "memory_cross_verify",
             "portrait_signal",
+            "topology_chain",
             "music_play",
             "graph_link",
             "code_lesson",

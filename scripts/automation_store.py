@@ -163,9 +163,9 @@ def _execute_single_task(task: dict[str, Any], base_dir: Path | None = None) -> 
     try:
         if ttype == "memory_hygiene":
             audit_res = memory_engine.audit_and_repair(base_dir)
-            graph_res = neural_portrait.sync_all_memories_to_graph(base_dir)
+            purged = neural_portrait.purge_non_portrait_nodes(base_dir)
             task["last_status"] = "ok"
-            task["last_output"] = f"巡检记忆 {audit_res['total_items']} 条（去重 {audit_res['deduped']}），图谱同步 {graph_res['synced']} 节点"
+            task["last_output"] = f"巡检记忆 {audit_res['total_items']} 条（去重 {audit_res['deduped']}），净化人物拓扑非人际节点 {purged['removed_count']} 个"
         elif ttype == "hook_reminder":
             task["pending_delivery"] = True
             task["last_status"] = "pending_hook"

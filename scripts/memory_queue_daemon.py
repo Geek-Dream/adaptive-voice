@@ -251,15 +251,22 @@ def _validate_and_dispatch(task: Mapping[str, Any], base_dir: Path | None = None
             raise ValueError("memory_upsert 缺少 title 和 content")
         payload.setdefault("write_origin", task.get("event_hint") or "explicit_write")
         res = memory_engine.upsert_item(payload, base_dir=base_dir)
-        try:
-            neural_portrait.sync_memory_item_to_graph(res, base_dir=base_dir)
-        except Exception:
-            pass
         return {
             "event_type": res.get("_event_type", "explicit_write"),
             "is_sensitive": bool(res.get("_is_sensitive")),
             "summary": f"记忆「{res.get('title', '')}」({res.get('id', '')})",
             "result_id": res.get("id"),
+        }
+
+    if kind == "topology_chain":
+        nodes_spec = payload.get("nodes") if isinstance(payload.get("nodes"), list) else []
+        cross_links = payload.get("cross_links") if isinstance(payload.get("cross_links"), list) else []
+        res = neural_portrait.upsert_topology_chain(nodes_spec, cross_links=cross_links, base_dir=base_dir)
+        return {
+            "event_type": "update",
+            "is_sensitive": False,
+            "summary": f"人物拓扑关系链（{len(res.get('nodes') or [])} 节点，{len(res.get('cross_edges') or [])} 横向互连）",
+            "result_id": f"chain_{len(res.get('nodes') or [])}",
         }
 
     if kind == "automation_upsert":

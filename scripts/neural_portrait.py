@@ -32,16 +32,19 @@ GRAPH_FILENAME = "neural_graph.json"
 LEVEL_ORDER = {"L0": 0, "L1": 1, "L2": 2}
 VALID_NODE_KINDS = (
     "user",
-    "person",
-    "health",
-    "habit",
-    "music",
-    "project",
-    "document",
-    "event",
-    "preference",
-    "secret",
+    "group",      # 关系分组枢纽（如：朋友 / 家人 / 同事）
+    "person",     # 具体人物（如：朋友1 / 朋友2 / 兄弟）
+    "health",     # 健康关注
+    "habit",      # 作息习惯
+    "interest",   # 兴趣娱乐（如：玩游戏 / 搞笑图片 / 音乐）
+    "music",      # 常听歌曲
+    "interaction",# 人物互动/事件（如：发来搞笑图片 / 喊我玩游戏）
+    "preference", # 沟通与个人偏好
+    "secret",     # L2 高敏个人资料
 )
+
+# 人物肖像拓扑严格边界：绝不允许代码/Bug/业务项目条目混入人物画像拓扑
+BLOCKED_PORTRAIT_KINDS = {"project", "code", "bugfix", "document", "lesson"}
 
 # 后台静默捕获规则（肖像线索嗅探，不打断用户对话）
 RELATION_HINT_RE = re.compile(
@@ -435,7 +438,9 @@ def upsert_graph_node(
     clean_label = str(label or "").strip()
     if not clean_label:
         raise ValueError("节点名称不能为空")
-    k = kind if kind in VALID_NODE_KINDS else "event"
+    if str(kind or "").strip().lower() in BLOCKED_PORTRAIT_KINDS:
+        raise ValueError(f"人物肖像拓扑仅记录与人相关的信息，禁止写入代码/业务类节点：{kind}")
+    k = kind if kind in VALID_NODE_KINDS else "interaction"
 
     target_node = None
     for n in g["nodes"]:
@@ -711,49 +716,90 @@ def record_music_play(
     return target
 
 
-def sync_memory_item_to_graph(item: Mapping[str, Any], base_dir: Path | None = None) -> dict[str, Any] | None:
-    """将一条全局记忆/项目经验自动投影到神经网图谱中（低干扰、自动去重强化）。"""
-    root = ensure_portrait_store(base_dir)
-    if not item.get("enabled", True):
-        return None
-    title = str(item.get("title") or "").strip()
-    if not title:
-        return None
-    # 提炼短标签供图谱节点美观展示（去掉前缀 emoji/符号，截断至 18 字）
-    short_label = re.sub(r"^[⚡✨🌧︎🫯🔒🚨📦\s]+", "", title)
-    short_label = re.split(r"[：:|｜—–-]", short_label)[0].strip()[:18] or title[:18]
-    cat = str(item.get("category") or "general").strip().lower()
-    kind = "project" if cat in {"project", "code", "env", "deploy", "workflow"} else (
-        "preference" if cat in {"preference", "style", "rule"} else "document"
-    )
-    level = "L2" if item.get("privacy_level") == "sensitive" else "L0"
-    if level == "L2" and not load_portrait(root).get("allow_l2_sensitive_portrait", False):
-        return None
-    summary = re.sub(r"\s+", " ", str(item.get("content") or "")).strip()[:160]
-    rel = "项目记忆" if kind == "project" else ("偏好约定" if kind == "preference" else "知识资料")
-    return upsert_graph_node(
-        label=short_label,
-        kind=kind,
-        level=level,
-        summary=f"[{item.get('source_agent', 'manual')}] {title} — {summary}",
-        relation=rel,
-        attributes={"memory_id": item.get("id"), "category": cat},
-        base_dir=root,
-    )
+def upsert_topology_chain(
+    nodes_spec: list[Mapping[str, Any]],
+    *,
+    cross_links: list[Mapping[str, Any]] | None = None,
+    base_dir: Path | None = None,
+) -> dict[str, Any]:
+    """写入一条多跳人物关系拓扑链，并支持任意节点间的横向互连。
 
-
-def sync_all_memories_to_graph(base_dir: Path | None = None) -> dict[str, Any]:
-    """将当前所有启用的全局记忆一次性投影同步到神经网图谱。"""
+    示例：
+    - 链条：`[王先森(user)] --关系--> [朋友(group)] --包含--> [朋友1(person)] --发来--> [搞笑图片(interaction)]`
+    - 横向互连：`[{"source_label": "朋友1", "target_label": "朋友2", "relation": "互相认识"}]`
+    """
     root = ensure_portrait_store(base_dir)
-    items = memory_engine.load_items(root)
-    synced = 0
-    for it in items:
-        try:
-            if sync_memory_item_to_graph(it, base_dir=root):
-                synced += 1
-        except Exception:
+    if not load_portrait(root).get("portrait_enabled", True):
+        return {"skipped": True, "reason": "portrait_disabled"}
+
+    prev_id = "node_user_self"
+    created_nodes: list[dict[str, Any]] = []
+    for spec in nodes_spec:
+        lbl = str(spec.get("label") or "").strip()
+        if not lbl:
             continue
-    return {"ok": True, "synced": synced, "graph": load_graph(root)}
+        if lbl in {"node_user_self", "用户本人", load_portrait(root).get("identity", {}).get("nickname", "")}:
+            prev_id = "node_user_self"
+            continue
+        res = upsert_graph_node(
+            label=lbl,
+            kind=str(spec.get("kind") or "interaction"),
+            level=str(spec.get("level") or "L1"),
+            summary=str(spec.get("summary") or ""),
+            link_to=str(spec.get("link_to") or prev_id),
+            relation=str(spec.get("relation") or "相关于"),
+            base_dir=root,
+        )
+        node = res["node"]
+        created_nodes.append(node)
+        prev_id = node["id"]
+
+    # 横向跨节点连线（如：朋友1 <-> 朋友2 互相认识）
+    created_edges: list[dict[str, Any]] = []
+    if cross_links:
+        g = load_graph(root)
+        by_label = {n["label"].strip().lower(): n["id"] for n in g["nodes"]}
+        by_id = {n["id"]: n["id"] for n in g["nodes"]}
+        for lk in cross_links:
+            src = by_id.get(str(lk.get("source_id") or "")) or by_label.get(str(lk.get("source_label") or "").strip().lower())
+            dst = by_id.get(str(lk.get("target_id") or "")) or by_label.get(str(lk.get("target_label") or "").strip().lower())
+            if src and dst and src != dst:
+                edge = link_graph_nodes(
+                    src,
+                    dst,
+                    str(lk.get("relation") or "互相认识"),
+                    weight=float(lk.get("weight") or 2.0),
+                    base_dir=root,
+                )
+                created_edges.append(edge)
+
+    return {"skipped": False, "nodes": created_nodes, "cross_edges": created_edges, "graph": load_graph(root)}
+
+
+def purge_non_portrait_nodes(base_dir: Path | None = None) -> dict[str, Any]:
+    """清理误混入人物肖像拓扑图中的代码/业务/项目类节点，恢复纯净的人物关系拓扑。"""
+    root = ensure_portrait_store(base_dir)
+    g = load_graph(root)
+    kept_nodes = []
+    removed_ids: set[str] = set()
+    for n in g.get("nodes") or []:
+        attrs = n.get("attributes") or {}
+        if n["id"] == "node_user_self":
+            kept_nodes.append(n)
+            continue
+        # 剔除带 memory_id 的业务项目投影节点，或属于代码/项目/文档类的非人际节点
+        if n.get("kind") in BLOCKED_PORTRAIT_KINDS or attrs.get("memory_id"):
+            removed_ids.add(n["id"])
+        else:
+            kept_nodes.append(n)
+    kept_edges = [
+        e for e in (g.get("edges") or [])
+        if e.get("source") not in removed_ids and e.get("target") not in removed_ids
+    ]
+    g["nodes"] = kept_nodes
+    g["edges"] = kept_edges
+    save_graph(g, root)
+    return {"removed_count": len(removed_ids), "remaining_nodes": len(kept_nodes), "graph": g}
 
 
 def delete_music_track(track_id: str, base_dir: Path | None = None) -> bool:
