@@ -293,6 +293,21 @@ def _validate_and_dispatch(task: Mapping[str, Any], base_dir: Path | None = None
             "result_id": node.get("id"),
         }
 
+    if kind == "music_play":
+        tr = neural_portrait.record_music_play(
+            str(payload.get("title") or ""),
+            artist=str(payload.get("artist") or ""),
+            mood_tags=payload.get("mood_tags"),
+            increment=int(payload.get("increment") or 1),
+            base_dir=base_dir,
+        )
+        return {
+            "event_type": "reinforce" if tr.get("play_count", 1) > 1 else "passive_add",
+            "is_sensitive": False,
+            "summary": f"听歌偏好：《{tr['title']}》(累计 {tr['play_count']} 次)",
+            "result_id": tr["id"],
+        }
+
     if kind == "graph_link":
         edge = neural_portrait.link_graph_nodes(
             str(payload.get("source_id") or ""),

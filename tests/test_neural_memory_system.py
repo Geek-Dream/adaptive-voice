@@ -190,31 +190,45 @@ class AsyncQueueAndRetryTests(unittest.TestCase):
 
 
 class PortraitGraphAndDualLedgerTests(unittest.TestCase):
-    def test_portrait_acl_graph_and_late_night_care(self) -> None:
+    def test_portrait_acl_graph_and_autonomous_care_with_music(self) -> None:
         with TemporaryDirectory() as tmp:
             root = Path(tmp) / "mem"
             neural_portrait.ensure_portrait_store(root)
 
-            # 提取真实线索并入图谱（注意：不带“举例/假设用户”）
-            sigs = neural_portrait.extract_portrait_signals("我有点脂肪肝，而且这是我兄弟发来的合同资料")
+            # 提取真实线索（健康 + 人际 + 常听歌曲）并入图谱
+            sigs = neural_portrait.extract_portrait_signals("我有点脂肪肝，这是我兄弟发来的合同资料，刚在听《晴天》")
             self.assertTrue(any(s["kind"] == "health" for s in sigs))
             self.assertTrue(any(s["kind"] == "person" for s in sigs))
+            self.assertTrue(any(s["kind"] == "music" and s["label"] == "晴天" for s in sigs))
             for s in sigs:
                 neural_portrait.ingest_portrait_signal(s, base_dir=root)
 
-            # 凌晨 1 点触发 Claude（已授权 L1）深夜健康关怀，Kimi（默认未授权）被拦截
-            late_dt = datetime(2026, 12, 18, 1, 15, tzinfo=timezone.utc)
-            ctx_claude = neural_portrait.build_agent_portrait_context("claude", query="兄弟合同", now=late_dt, base_dir=root)
-            self.assertTrue(ctx_claude["allowed"])
-            self.assertIn("脂肪肝", ctx_claude["care_hint"])
-            self.assertTrue(len(ctx_claude["activated_node_ids"]) >= 1)
+            # 再记录一次播放次数，验证累加
+            trk = neural_portrait.record_music_play("晴天", artist="周杰伦", mood_tags=["深夜", "放松"], base_dir=root)
+            self.assertEqual(trk["play_count"], 2)
 
-            ctx_kimi = neural_portrait.build_agent_portrait_context("kimi", query="兄弟合同", now=late_dt, base_dir=root)
+            # 验证 9 项高敏与管家采集扩展默认全关且倒计时递增
+            por = neural_portrait.load_portrait(root)
+            self.assertGreaterEqual(len(por["collectors"]), 9)
+            self.assertEqual(por["collectors"]["financial_identity"]["countdown_sec"], 12)
+            self.assertTrue(all(not c["enabled"] for c in por["collectors"].values()))
+
+            # 任意时段由 Agent 自主情境判断（不再写死固定小时段），且附带低优先级歌单建议
+            any_dt = datetime(2026, 12, 18, 17, 10, tzinfo=timezone.utc)
+            ctx_claude = neural_portrait.build_agent_portrait_context("claude", query="兄弟合同", now=any_dt, base_dir=root)
+            self.assertTrue(ctx_claude["allowed"])
+            self.assertIn("自主判断", ctx_claude["care_hint"])
+            self.assertIn("脂肪肝", ctx_claude["care_hint"])
+            self.assertIn("《晴天》", ctx_claude["compact_text"])
+            self.assertIn("低优先级", ctx_claude["compact_text"])
+
+            # Kimi 默认未授权，被拦截
+            ctx_kimi = neural_portrait.build_agent_portrait_context("kimi", query="兄弟合同", now=any_dt, base_dir=root)
             self.assertFalse(ctx_kimi["allowed"])
 
             # 关闭总开关后禁止肖像记录与读取
             neural_portrait.save_portrait({"portrait_enabled": False}, base_dir=root)
-            ctx_off = neural_portrait.build_agent_portrait_context("claude", query="兄弟合同", now=late_dt, base_dir=root)
+            ctx_off = neural_portrait.build_agent_portrait_context("claude", query="兄弟合同", now=any_dt, base_dir=root)
             self.assertFalse(ctx_off["allowed"])
             skip_res = neural_portrait.ingest_portrait_signal({"kind": "health", "label": "胃疼", "summary": "胃疼"}, base_dir=root)
             self.assertTrue(skip_res["skipped"])
@@ -273,6 +287,20 @@ class WebServerAndInstallerTests(unittest.TestCase):
                 html = urllib.request.urlopen(f"{base_url}/").read().decode("utf-8")
                 self.assertIn("Adaptive Memory", html)
                 self.assertIn("neural-svg", html)
+                self.assertIn("sw-track", html)
+                self.assertIn("collectors-sensitive", html)
+                self.assertNotIn("深夜关怀开始", html)
+
+                # 新增常听歌曲 API 校验
+                m_req = urllib.request.Request(
+                    f"{base_url}/api/portrait/music",
+                    data=json.dumps({"title": "夜曲", "artist": "周杰伦", "increment": 3}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                m_res = json.loads(urllib.request.urlopen(m_req).read().decode("utf-8"))
+                self.assertTrue(m_res["ok"])
+                self.assertEqual(m_res["track"]["play_count"], 3)
 
                 # 新增记忆 + 查询
                 req = urllib.request.Request(

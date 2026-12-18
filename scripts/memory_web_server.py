@@ -193,6 +193,23 @@ def create_server(
                 elif parsed.path == "/api/portrait":
                     updated = neural_portrait.save_portrait(data, base_dir=root)
                     self._send({"ok": True, "portrait": updated})
+                elif parsed.path == "/api/portrait/music":
+                    track = neural_portrait.record_music_play(
+                        str(data.get("title") or ""),
+                        artist=str(data.get("artist") or ""),
+                        mood_tags=data.get("mood_tags"),
+                        increment=int(data.get("increment") or 1),
+                        base_dir=root,
+                    )
+                    self._send({
+                        "ok": True,
+                        "track": track,
+                        "portrait": neural_portrait.load_portrait(root),
+                        "graph": neural_portrait.load_graph(root),
+                    })
+                elif parsed.path == "/api/portrait/music/delete":
+                    ok = neural_portrait.delete_music_track(str(data.get("id") or ""), base_dir=root)
+                    self._send({"ok": ok, "portrait": neural_portrait.load_portrait(root)})
                 elif parsed.path == "/api/graph/node":
                     res = neural_portrait.upsert_graph_node(
                         label=str(data.get("label") or ""),
