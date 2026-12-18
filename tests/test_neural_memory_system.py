@@ -1,0 +1,353 @@
+#!/usr/bin/env python3
+"""神经网记忆与人物肖像系统全链路测试（队列/重试告警/交叉验证/肖像图谱/双账本/Web API/Hook/三档卸载）。"""
+from __future__ import annotations
+
+import json
+import sys
+import threading
+import unittest
+import urllib.request
+from datetime import datetime, timezone
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from hooks import adaptive_memory_hook  # noqa: E402
+from scripts import (  # noqa: E402
+    code_audit_store,
+    memory_engine,
+    memory_installer,
+    memory_queue_daemon,
+    memory_web_server,
+    neural_portrait,
+    symbol_protocol,
+)
+
+
+class SymbolProtocolTests(unittest.TestCase):
+    def test_default_partial_and_bracket_all(self) -> None:
+        # 1. 默认自定义 Emoji
+        self.assertEqual(symbol_protocol.resolve_symbol("explicit_write"), "⚡")
+        self.assertEqual(symbol_protocol.resolve_symbol("passive_add"), "✨")
+        self.assertEqual(symbol_protocol.resolve_symbol("sensitive"), "🔒")
+
+        # 2. 部分降级：仅 reinforce 降级为 [^]，其余保持 Emoji
+        cfg_partial = {"mode": "partial_fallback", "fallback_keys": ["reinforce"]}
+        self.assertEqual(symbol_protocol.resolve_symbol("reinforce", cfg_partial), "[^]")
+        self.assertEqual(symbol_protocol.resolve_symbol("explicit_write", cfg_partial), "⚡")
+
+        # 3. 全部切换特殊符号 [...]
+        cfg_all = {"mode": "bracket_all"}
+        self.assertEqual(symbol_protocol.resolve_symbol("explicit_write", cfg_all), "[¤]")
+        self.assertEqual(symbol_protocol.resolve_symbol("passive_add", cfg_all), "[+]")
+        self.assertEqual(symbol_protocol.resolve_symbol("sensitive", cfg_all), "[!]")
+
+        # 4. 编码不兼容自动降级为 [...]
+        self.assertEqual(symbol_protocol.resolve_symbol("explicit_write", encoding="ascii"), "[¤]")
+
+        # 5. 敏感叠加徽章
+        badge = symbol_protocol.format_badge("explicit_write", "测试", is_sensitive=True)
+        self.assertIn("🔒", badge)
+        self.assertIn("⚡", badge)
+
+
+class CrossAgentMemoryTests(unittest.TestCase):
+    def test_cross_agent_verification_preserves_peer_original(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp) / "mem"
+            memory_engine.save_config({"privacy_record_sensitive": True}, base_dir=root)
+
+            # Codex 记 123（对），Claude 记 321（错），Antigravity 记 999（错）
+            codex_item = memory_engine.upsert_item(
+                {
+                    "title": "测试环境登录密码",
+                    "content": "测试环境密码是 123",
+                    "source_agent": "codex",
+                    "tags": ["测试环境", "密码"],
+                    "allow_sensitive": True,
+                },
+                base_dir=root,
+            )
+            claude_item = memory_engine.upsert_item(
+                {
+                    "title": "测试环境登录密码",
+                    "content": "测试环境密码是 321",
+                    "source_agent": "claude",
+                    "tags": ["测试环境", "密码"],
+                    "allow_sensitive": True,
+                },
+                base_dir=root,
+            )
+            agy_item = memory_engine.upsert_item(
+                {
+                    "title": "测试环境登录密码",
+                    "content": "测试环境密码是 999",
+                    "source_agent": "antigravity",
+                    "tags": ["测试环境", "密码"],
+                    "allow_sensitive": True,
+                },
+                base_dir=root,
+            )
+
+            # Claude 优先读到自己，也能读到别人的共享兜底
+            rec = memory_engine.recall_for_agent("claude", "测试环境密码", base_dir=root)
+            self.assertGreaterEqual(len(rec["items"]), 2)
+            self.assertEqual(rec["items"][0]["source_agent"], "claude")
+
+            # Claude 实测发现 Codex 的 123 对，自己 321 和 Antigravity 999 都错
+            res = memory_engine.cross_verify_memory(
+                acting_agent="claude",
+                verified_item_id=codex_item["id"],
+                wrong_item_ids=[claude_item["id"], agy_item["id"]],
+                note="Claude 实测登录成功，确认 123 为正确密码",
+                base_dir=root,
+            )
+            self.assertTrue(res["ok"])
+            self.assertIn(agy_item["id"], res["annotated_peer_ids"])
+
+            # 校验：Claude 自己的被更新成 123 且已验证；Antigravity 原文保持 999 不变，仅追加 cross_notes 与 disputed
+            items = {it["id"]: it for it in memory_engine.load_items(root)}
+            self.assertIn("123", items[claude_item["id"]]["content"])
+            self.assertEqual(items[claude_item["id"]]["verification_status"], "verified")
+            self.assertEqual(items[codex_item["id"]]["verification_status"], "verified")
+            self.assertEqual(items[agy_item["id"]]["content"], "测试环境密码是 999")
+            self.assertEqual(items[agy_item["id"]]["verification_status"], "disputed")
+            self.assertEqual(items[agy_item["id"]]["superseded_by"], claude_item["id"])
+            self.assertTrue(len(items[agy_item["id"]]["cross_notes"]) >= 1)
+
+
+class AsyncQueueAndRetryTests(unittest.TestCase):
+    def test_async_queue_retry_3_times_dead_letter_alert_and_emergency(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp) / "mem"
+            em_dir = Path(tmp) / "emergency"
+            memory_engine.ensure_store(root)
+
+            # 1. 正常任务并发入队并消费
+            r1 = memory_queue_daemon.enqueue_write(
+                "memory_upsert",
+                {"title": "部署端口约定", "content": "网关固定运行在 3000 端口"},
+                source_agent="codex",
+                event_hint="explicit_write",
+                base_dir=root,
+            )
+            self.assertTrue(r1["ok"])
+            out1 = memory_queue_daemon.process_queue_once(root, emergency_dir=em_dir)
+            self.assertEqual(out1["succeeded"], 1)
+
+            # 2. 注入必失败任务（非法类型），验证连续重试 3 次后进入死信并产生告警
+            r_bad = memory_queue_daemon.enqueue_write(
+                "invalid_kind_boom",
+                {"title": "故意失败测试"},
+                source_agent="claude",
+                base_dir=root,
+            )
+            self.assertTrue(r_bad["ok"])
+
+            step1 = memory_queue_daemon.process_queue_once(root, emergency_dir=em_dir)
+            self.assertEqual(step1["retried"], 1)
+            self.assertEqual(len(memory_queue_daemon.get_active_alerts(root)), 0)
+
+            step2 = memory_queue_daemon.process_queue_once(root, emergency_dir=em_dir)
+            self.assertEqual(step2["retried"], 1)
+            self.assertEqual(len(memory_queue_daemon.get_active_alerts(root)), 0)
+
+            step3 = memory_queue_daemon.process_queue_once(root, emergency_dir=em_dir)
+            self.assertEqual(step3["dead_lettered"], 1)
+            alerts = memory_queue_daemon.get_active_alerts(root)
+            self.assertEqual(len(alerts), 1)
+            self.assertIn("故意失败测试", alerts[0]["title"])
+
+            # 3. 任何其他 Agent 调用 Hook 都会收到失败告警提示
+            hook_out = adaptive_memory_hook.process_payload(
+                json.dumps({"hook_event_name": "SessionStart"}),
+                target="codex",
+                base_dir=root,
+                auto_start_daemon=False,
+            )
+            self.assertIn("记忆写入失败告警", hook_out)
+
+            # 4. 应急目录恢复回收测试
+            em_dir.mkdir(parents=True, exist_ok=True)
+            (em_dir / "recovered_task.json").write_text(
+                json.dumps({
+                    "task_id": "recovered_task",
+                    "kind": "memory_upsert",
+                    "source_agent": "codex",
+                    "event_hint": "passive_add",
+                    "payload": {"title": "应急抢救记忆", "content": "本地应急目录自动回收验证"},
+                    "attempts": 0,
+                    "max_retries": 3,
+                }),
+                encoding="utf-8",
+            )
+            rec_out = memory_queue_daemon.process_queue_once(root, emergency_dir=em_dir)
+            self.assertEqual(rec_out["recovered_emergency"], 1)
+            self.assertEqual(rec_out["succeeded"], 1)
+
+
+class PortraitGraphAndDualLedgerTests(unittest.TestCase):
+    def test_portrait_acl_graph_and_late_night_care(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp) / "mem"
+            neural_portrait.ensure_portrait_store(root)
+
+            # 提取真实线索并入图谱（注意：不带“举例/假设用户”）
+            sigs = neural_portrait.extract_portrait_signals("我有点脂肪肝，而且这是我兄弟发来的合同资料")
+            self.assertTrue(any(s["kind"] == "health" for s in sigs))
+            self.assertTrue(any(s["kind"] == "person" for s in sigs))
+            for s in sigs:
+                neural_portrait.ingest_portrait_signal(s, base_dir=root)
+
+            # 凌晨 1 点触发 Claude（已授权 L1）深夜健康关怀，Kimi（默认未授权）被拦截
+            late_dt = datetime(2026, 12, 18, 1, 15, tzinfo=timezone.utc)
+            ctx_claude = neural_portrait.build_agent_portrait_context("claude", query="兄弟合同", now=late_dt, base_dir=root)
+            self.assertTrue(ctx_claude["allowed"])
+            self.assertIn("脂肪肝", ctx_claude["care_hint"])
+            self.assertTrue(len(ctx_claude["activated_node_ids"]) >= 1)
+
+            ctx_kimi = neural_portrait.build_agent_portrait_context("kimi", query="兄弟合同", now=late_dt, base_dir=root)
+            self.assertFalse(ctx_kimi["allowed"])
+
+            # 关闭总开关后禁止肖像记录与读取
+            neural_portrait.save_portrait({"portrait_enabled": False}, base_dir=root)
+            ctx_off = neural_portrait.build_agent_portrait_context("claude", query="兄弟合同", now=late_dt, base_dir=root)
+            self.assertFalse(ctx_off["allowed"])
+            skip_res = neural_portrait.ingest_portrait_signal({"kind": "health", "label": "胃疼", "summary": "胃疼"}, base_dir=root)
+            self.assertTrue(skip_res["skipped"])
+
+    def test_code_lessons_verified_only_and_audit_trigger(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp) / "mem"
+            # 未验证的错题不注入，避免错误记忆污染代码
+            code_audit_store.upsert_code_lesson(
+                {"title": "未验证猜测", "project_path": "/app/dcm", "good_pattern": "不要随便信", "verified": False},
+                base_dir=root,
+            )
+            code_audit_store.upsert_code_lesson(
+                {
+                    "title": "dcm 跳过鉴权开关",
+                    "project_path": "/app/dcm",
+                    "bad_pattern": "把 VITE_APP_SKIP_AUTH=true 提交到仓库",
+                    "good_pattern": "提交前必须恢复 false",
+                    "verified": True,
+                },
+                base_dir=root,
+            )
+            rec_les = code_audit_store.recall_code_lessons("VITE_APP_SKIP_AUTH", cwd="/app/dcm", base_dir=root)
+            self.assertEqual(len(rec_les["items"]), 1)
+            self.assertIn("提交前必须恢复 false", rec_les["compact_text"])
+
+            # 防背锅变更账本：普通提问 0 Token 不触发，回溯提问精准命中
+            code_audit_store.append_audit_record(
+                {
+                    "requester": "运维张三",
+                    "summary": "调整统计报表 SQL 过滤条件",
+                    "sql_or_artifact": "WHERE status = 1",
+                    "project_path": "/app/dcm",
+                },
+                base_dir=root,
+            )
+            normal_aud = code_audit_store.recall_audit_records("帮我写个排序函数", cwd="/app/dcm", base_dir=root)
+            self.assertFalse(normal_aud["triggered"])
+            self.assertEqual(normal_aud["compact_text"], "")
+
+            back_aud = code_audit_store.recall_audit_records("谁让改的报表 SQL，之前什么时候改过", cwd="/app/dcm", base_dir=root)
+            self.assertTrue(back_aud["triggered"])
+            self.assertIn("运维张三", back_aud["compact_text"])
+
+
+class WebServerAndInstallerTests(unittest.TestCase):
+    def test_web_server_api_end_to_end(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp) / "mem"
+            srv = memory_web_server.create_server(base_dir=root, port=0)
+            port = srv.server_address[1]
+            t = threading.Thread(target=srv.serve_forever, daemon=True)
+            t.start()
+            try:
+                base_url = f"http://127.0.0.1:{port}"
+                html = urllib.request.urlopen(f"{base_url}/").read().decode("utf-8")
+                self.assertIn("Adaptive Memory", html)
+                self.assertIn("neural-svg", html)
+
+                # 新增记忆 + 查询
+                req = urllib.request.Request(
+                    f"{base_url}/api/memory",
+                    data=json.dumps({"title": "Web测试条目", "content": "通过 API 创建"}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                created = json.loads(urllib.request.urlopen(req).read().decode("utf-8"))
+                self.assertTrue(created["ok"])
+
+                snap = json.loads(urllib.request.urlopen(f"{base_url}/api/snapshot").read().decode("utf-8"))
+                self.assertEqual(snap["counts"]["memories"], 1)
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
+    def test_non_destructive_hook_install_and_three_tier_uninstall(self) -> None:
+        with TemporaryDirectory() as tmp:
+            fake_home = Path(tmp) / "home"
+            mem_root = Path(tmp) / "mem"
+            claude_cfg = fake_home / ".claude" / "settings.json"
+            claude_cfg.parent.mkdir(parents=True, exist_ok=True)
+            # 预先放一个第三方 Hook，确保绝不被破坏
+            claude_cfg.write_text(
+                json.dumps({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "echo keep-third-party"}]}]}}),
+                encoding="utf-8",
+            )
+
+            # 1. 安装
+            res_in = memory_installer.install_memory_skill(
+                targets=["claude", "codex"],
+                home=fake_home,
+                base_dir=mem_root,
+                start_daemon=False,
+            )
+            self.assertTrue(res_in["ok"])
+            cfg_after = json.loads(claude_cfg.read_text(encoding="utf-8"))
+            self.assertIn("keep-third-party", json.dumps(cfg_after))
+            self.assertIn("adaptive_memory_hook.py", json.dumps(cfg_after))
+            self.assertTrue((fake_home / ".local-assistant" / "memory_plugin_manifest.json").is_file())
+
+            # 2. 写入一条记忆并测试 Stop Hook 异步入队
+            stop_payload = json.dumps({
+                "hook_event_name": "Stop",
+                "prompt": "帮我记住以后都优先用原生标准库",
+                "last_assistant_message": "好的",
+                "cwd": str(fake_home),
+            })
+            adaptive_memory_hook.process_payload(stop_payload, target="claude", base_dir=mem_root, auto_start_daemon=False)
+            flushed = memory_queue_daemon.process_queue_once(mem_root)
+            self.assertGreaterEqual(flushed["succeeded"], 1)
+
+            # 3. 档位 1：pause_write（停写保读不删数据）
+            u1 = memory_installer.uninstall_memory_skill("pause_write", home=fake_home, base_dir=mem_root)
+            self.assertTrue(u1["data_preserved"])
+            self.assertFalse(memory_engine.load_config(mem_root)["write_enabled"])
+            self.assertTrue(memory_engine.load_config(mem_root)["read_enabled"])
+            # 第三方 Hook 完好无损
+            self.assertIn("keep-third-party", claude_cfg.read_text(encoding="utf-8"))
+
+            # 4. 档位 2：remove(keep_read=True)
+            u2 = memory_installer.uninstall_memory_skill("remove", keep_read=True, home=fake_home, base_dir=mem_root)
+            self.assertTrue(u2["data_preserved"])
+            self.assertFalse((fake_home / ".local-assistant" / "memory_plugin_manifest.json").is_file())
+            self.assertTrue(mem_root.exists())
+
+            # 5. 档位 3：purge_all（彻底根除数据与 Hook，依然不碰第三方 Hook）
+            u3 = memory_installer.uninstall_memory_skill("purge_all", home=fake_home, base_dir=mem_root)
+            self.assertFalse(u3["data_preserved"])
+            self.assertFalse(mem_root.exists())
+            final_text = claude_cfg.read_text(encoding="utf-8")
+            self.assertIn("keep-third-party", final_text)
+            self.assertNotIn("adaptive_memory_hook.py", final_text)
+
+
+if __name__ == "__main__":
+    unittest.main()

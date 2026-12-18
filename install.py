@@ -35,11 +35,21 @@ PUBLIC_FILES = (
     "assets/profile-template.md",
     "commands/adaptive-voice.md",
     "hooks/adaptive_voice_hook.py",
+    "hooks/adaptive_memory_hook.py",
     "references/agent-protocol.md",
     "references/modes.md",
     "references/profile-memory.md",
     "scripts/profile_memory.py",
     "scripts/voice_mode.py",
+    "scripts/symbol_protocol.py",
+    "scripts/memory_engine.py",
+    "scripts/neural_portrait.py",
+    "scripts/code_audit_store.py",
+    "scripts/memory_queue_daemon.py",
+    "scripts/memory_cli.py",
+    "scripts/memory_web_server.py",
+    "scripts/memory_web_ui.py",
+    "scripts/memory_installer.py",
     "profiles/agents/codex.example.md",
 )
 
@@ -455,7 +465,30 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--uninstall", action="store_true", help="卸载已注册的独立 Hook（保留用户画像文件）")
     parser.add_argument("--verify", action="store_true", help="安装后执行 Hook 协议干跑校验")
     parser.add_argument("--doctor", action="store_true", help="执行跨平台健康体检，不修改任何文件")
+    parser.add_argument("--memory", action="store_true", help="安装并启用独立神经网记忆与人物肖像系统（含异步队列守护与三事件 Hook）")
+    parser.add_argument("--web", action="store_true", help="打开独立双栏 Web 管理控制台（人物肖像图谱 + 全局记忆中心）")
+    parser.add_argument("--no-browser", action="store_true", help="配合 --web 不自动打开浏览器")
+    parser.add_argument(
+        "--uninstall-memory",
+        choices=("pause_write", "remove", "purge_all"),
+        default="",
+        help="停用或卸载记忆系统：pause_write（停写只读）/ remove（移除插件）/ purge_all（彻底根除）",
+    )
+    parser.add_argument("--no-keep-read", action="store_true", help="配合 --uninstall-memory remove 同时清理读取 Hook 与规则块")
     args = parser.parse_args(argv)
+
+    if args.uninstall_memory:
+        sys.path.insert(0, str(REPO_ROOT))
+        from scripts import memory_installer  # noqa: E402
+        res = memory_installer.uninstall_memory_skill(args.uninstall_memory, keep_read=not args.no_keep_read)
+        print(f"[记忆系统] {res['message']}")
+        return 0
+
+    if args.web and not args.memory:
+        sys.path.insert(0, str(REPO_ROOT))
+        from scripts import memory_web_server  # noqa: E402
+        memory_web_server.run_web_console(open_browser=not args.no_browser)
+        return 0
 
     targets = (
         [item.strip().lower() for item in args.targets.split(",") if item.strip()]
@@ -513,6 +546,15 @@ def main(argv: list[str] | None = None) -> int:
         import voice_mode  # noqa: E402
         saved = voice_mode.set_mode(args.init_mode, shared_home)
         print(f"[初始化] 输出风格已设为 {saved['mode']}（目录：{shared_home or 'skill 本地'}）")
+
+    if args.memory and not args.uninstall:
+        sys.path.insert(0, str(REPO_ROOT))
+        from scripts import memory_installer  # noqa: E402
+        mem_res = memory_installer.install_memory_skill(targets=targets)
+        print(f"[记忆系统] 已安装至 {mem_res['storage_dir']}，注册 Hook：{len(mem_res['hooks'])} 个宿主")
+        if args.web:
+            from scripts import memory_web_server  # noqa: E402
+            memory_web_server.run_web_console(open_browser=not args.no_browser)
     return 0
 
 

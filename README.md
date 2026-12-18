@@ -1,6 +1,22 @@
-# Adaptive Voice
+# Adaptive Voice & Neural Memory
 
-单独下载即可切换 `normal`、`eli5`、`expert`、`adaptive` 四种输出风格，不依赖 AgentRelay。接入 AgentRelay 后，install、Web、自然语言、命令和 skill 可共用 `voice.mode`。
+独立零依赖的**人物肖像与神经网记忆系统**（兼保留 `normal` / `eli5` / `expert` / `adaptive` 四种输出风格切换）：
+- **零 MCP、零数据库**：全部本地纯文件存储（默认 `~/.local-assistant/core/`），轻量常驻异步队列守护（`<5ms` 非阻塞入队、3 次失败重试 + 死信全局告警 + 应急目录兜底）。
+- **双栏独立 Web 工作台**（打开即启、关闭即停）：左侧**人物肖像与交互式神经网图谱**（总开关、L0/L1/L2 分级、按 Agent ACL 隔离授权、高敏倒计时强警告、深夜健康关怀、V2 独立采集扩展位），右侧**全局记忆中心**（多 Agent 交叉验证不篡改原文、已验证代码错题本、防背锅变更审计账本、队列守护与 Emoji/`[...]` 降级协议）。
+- **与 AgentRelay 解耦**：可独立安装，也可作为外装 Skill 挂载到 AgentRelay（安装后自动激活启动菜单「选项 3」独立记忆配置入口，支持停写只读、移除保留读取、或彻底根除）。
+
+```bash
+# 安装神经网记忆系统到 Claude Code + Codex（自动注册三事件 Hook 并启动异步队列守护）
+python3 install.py --targets claude,codex --memory
+
+# 启动独立双栏 Web 管理控制台（人物肖像图谱 + 全局记忆中心）
+python3 install.py --web
+
+# 三档安全停用/卸载
+python3 install.py --uninstall-memory pause_write   # 仅关闭写入，保留只读与全部数据
+python3 install.py --uninstall-memory remove        # 移除外装 Skill，保留读取权限与数据
+python3 install.py --uninstall-memory purge_all     # 彻底根除 Skill、Hook 与本地数据
+```
 
 ## 一键初始化（支持 macOS / Linux / Windows，脱离 AgentRelay 独立运行）
 
