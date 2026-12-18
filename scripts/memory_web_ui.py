@@ -690,6 +690,20 @@ th{{color:var(--muted);font-weight:500}}
     </div>
     <div id="setup-result-box" class="note-box" style="display:none;border-color:var(--accent2);background:rgba(56,211,159,.1)"></div>
 
+    <div id="setup-hooks-zone" style="margin-top:16px">
+      <div class="sec-label">🔧 Hook 体检、一键修复、强制重写与删除触发（绝不误伤第三方 Hook）</div>
+      <div class="row" style="justify-content:space-between;margin-bottom:10px">
+        <span class="muted">自动检测 JSON 损坏、重复注册、脚本路径失效与事件缺失；删除触发不删本地记忆。</span>
+        <div class="row">
+          <button class="btn sm" onclick="refreshHookDiagnostics(true)">实测体检</button>
+          <button class="btn sm ok" onclick="runHookAction('repair')">全部一键修复</button>
+          <button class="btn sm primary" onclick="runHookAction('rewrite')">全部重写</button>
+          <button class="btn sm danger" onclick="runHookAction('delete')">全部删触发</button>
+        </div>
+      </div>
+      <div id="hook-diag-list"></div>
+    </div>
+
     <div id="setup-danger-zone" style="margin-top:16px">
       <div class="sec-label" style="color:#ff9ba8">停用、移除与彻底删除</div>
       <div class="list-item">
@@ -1683,9 +1697,11 @@ function openSetupModal(isFirstRun){{
     ? '检测到你是首次启动，请确认下方自动勾选的 Agent 宿主，点击一键安装即可进入主工作台。'
     : `当前状态：${{st.installed ? '已安装（' + (st.targets||[]).join(', ') + '）' : '尚未安装'}} · 重装绝不删除已有记忆数据。`;
   $('#setup-wizard-steps').style.display = isFirstRun ? 'flex' : 'none';
+  $('#setup-hooks-zone').style.display = isFirstRun ? 'none' : 'block';
   $('#setup-danger-zone').style.display = isFirstRun ? 'none' : 'block';
   $('#setup-install-btn').textContent = isFirstRun ? '🚀 开始安装并进入工作台' : '🔄 无损重装 / 更新接入';
   $('#setup-result-box').style.display = 'none';
+  if(!isFirstRun) renderHookDiagnostics(st.hook_diagnostics || []);
 
   $('#setup-hosts-grid').innerHTML = hosts.map(h=>{{
     const checked = savedTargets.size ? savedTargets.has(h.id) : !!h.default_checked;
@@ -1701,6 +1717,65 @@ function openSetupModal(isFirstRun){{
     </div>`;
   }}).join('');
   openModal('setup-modal');
+}}
+
+function renderHookDiagnostics(diags){{
+  const box = $('#hook-diag-list');
+  if(!box) return;
+  const stBadge = {{
+    healthy: ['ok', '正常'],
+    degraded: ['warn', '需修复'],
+    broken: ['danger', '异常/失效'],
+    not_installed: ['', '未挂载']
+  }};
+  box.innerHTML = (diags || []).map(d=>{{
+    const [cls, txt] = stBadge[d.status] || ['', d.status];
+    const regTxt = (d.registered_events||[]).length ? d.registered_events.join(' / ') : '无';
+    const issTxt = (d.issues||[]).length ? `<div class="muted" style="color:#ffd0d7;margin-top:4px">• ${{esc(d.issues.join('；'))}}</div>` : '';
+    const dryTxt = d.dry_run_ok === true ? ' · 干跑通过' : (d.dry_run_ok === false ? ' · 干跑失败' : '');
+    return `<div class="list-item" style="padding:10px 12px;margin-bottom:8px">
+      <div class="list-item-head">
+        <div>
+          <strong>${{esc(d.label)}}</strong>
+          <span class="badge ${{cls}}">${{txt}} (${{(d.registered_events||[]).length}}/${{(d.expected_events||[]).length}})</span>
+          <span class="muted">已挂事件：${{esc(regTxt)}}${{dryTxt}}</span>
+        </div>
+        <div class="row">
+          <button class="btn sm ok" onclick="runHookAction('repair',['${{esc(d.target)}}'])">修复</button>
+          <button class="btn sm primary" onclick="runHookAction('rewrite',['${{esc(d.target)}}'])">重写</button>
+          <button class="btn sm" onclick="runHookAction('delete',['${{esc(d.target)}}'], true)" title="仅删除 Stop 写入触发，保留读取">删写触发</button>
+          <button class="btn sm danger" onclick="runHookAction('delete',['${{esc(d.target)}}'], false)">删全触发</button>
+        </div>
+      </div>
+      ${{issTxt}}
+    </div>`;
+  }}).join('');
+}}
+
+async function refreshHookDiagnostics(dryRun){{
+  try{{
+    const res = await api('/api/hooks/diagnose' + (dryRun ? '?dry_run=1' : ''));
+    renderHookDiagnostics(res.diagnostics || []);
+    toast(dryRun ? '🔧 已完成全宿主 Hook 实测干跑体检' : '已刷新 Hook 状态');
+  }}catch(e){{ toast('体检失败：'+e.message); }}
+}}
+
+async function runHookAction(action, targets=null, writeOnly=false){{
+  try{{
+    const body = {{}};
+    if(targets) body.targets = targets;
+    if(action === 'delete') body.write_only = !!writeOnly;
+    const res = await api('/api/hooks/' + action, {{method:'POST', body:JSON.stringify(body)}});
+    if(res.install_status) SNAP.install_status = res.install_status;
+    renderHookDiagnostics(res.diagnostics || (res.install_status && res.install_status.hook_diagnostics) || []);
+    await refreshAll();
+    const msgMap = {{
+      repair: `🔧 Hook 修复完成（修复 ${{res.repaired_count||0}} 个宿主）`,
+      rewrite: `🔄 Hook 强制重写并自检完成（重写 ${{res.rewritten_count||0}} 个宿主）`,
+      delete: res.message || '已删除 Hook 触发器'
+    }};
+    toast(msgMap[action] || '操作完成');
+  }}catch(e){{ toast('Hook 操作失败：'+e.message); }}
 }}
 
 async function runWebSetup(){{

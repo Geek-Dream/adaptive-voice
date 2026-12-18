@@ -487,6 +487,79 @@ class WebServerAndInstallerTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(called, {"port": 0, "open_browser": False})
 
+    def test_hook_diagnose_repair_rewrite_and_delete_triggers(self) -> None:
+        with TemporaryDirectory() as tmp:
+            fake_home = Path(tmp) / "home"
+            mem_root = Path(tmp) / "mem"
+            memory_engine.ensure_store(mem_root)
+            memory_engine.upsert_item({"title": "受保护记忆", "content": "删 Hook 绝不能删我"}, base_dir=mem_root)
+
+            # 1. 构造坏场景：Claude 配置文件中同时存在第三方 Hook + 重复 2 条过期路径 + 遗留 scripts/memory_hook.py + 缺少 UserPromptSubmit
+            claude_cfg = fake_home / ".claude" / "settings.json"
+            claude_cfg.parent.mkdir(parents=True, exist_ok=True)
+            claude_cfg.write_text(
+                json.dumps(
+                    {
+                        "hooks": {
+                            "SessionStart": [
+                                {"hooks": [{"type": "command", "command": "echo keep-third-party-start"}]},
+                                {"hooks": [{"type": "command", "command": "python3 /old/dead/adaptive_memory_hook.py --event SessionStart"}]},
+                                {"hooks": [{"type": "command", "command": "python3 /old/dead/adaptive_memory_hook.py --event SessionStart"}]},
+                            ],
+                            "Stop": [
+                                {"hooks": [{"type": "command", "command": "python3 /old/AgentRelay/scripts/memory_hook.py --agent claude"}]},
+                            ],
+                        }
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            # Codex 配置文件故意写坏 JSON
+            codex_cfg = fake_home / ".codex" / "hooks.json"
+            codex_cfg.parent.mkdir(parents=True, exist_ok=True)
+            codex_cfg.write_text("{broken json!!!", encoding="utf-8")
+
+            # 2. 诊断应精准识别 Claude 失效/重复/缺失，Codex 损坏
+            d_claude = memory_installer.diagnose_host_hooks("claude", home=fake_home, base_dir=mem_root)
+            self.assertEqual(d_claude["status"], "broken")
+            self.assertIn("SessionStart", d_claude["duplicate_events"])
+            self.assertIn("UserPromptSubmit", d_claude["missing_events"])
+
+            d_codex = memory_installer.diagnose_host_hooks("codex", home=fake_home, base_dir=mem_root)
+            self.assertEqual(d_codex["status"], "broken")
+
+            # 3. 一键修复 Claude & Codex
+            rep = memory_installer.repair_host_hooks(["claude", "codex"], home=fake_home, base_dir=mem_root)
+            self.assertEqual(rep["repaired_count"], 2)
+            self.assertEqual(memory_installer.diagnose_host_hooks("claude", home=fake_home, base_dir=mem_root, run_dry_check=True)["status"], "healthy")
+            self.assertEqual(memory_installer.diagnose_host_hooks("codex", home=fake_home, base_dir=mem_root, run_dry_check=True)["status"], "healthy")
+            # 第三方 Hook 完好保留，遗留 memory_hook.py 已清理
+            c_txt = claude_cfg.read_text(encoding="utf-8")
+            self.assertIn("keep-third-party-start", c_txt)
+            self.assertNotIn("scripts/memory_hook.py", c_txt)
+            self.assertNotIn("/old/dead/", c_txt)
+
+            # 4. 强制重写并自检
+            rw = memory_installer.rewrite_host_hooks(["claude"], home=fake_home, base_dir=mem_root)
+            self.assertTrue(rw["ok"])
+            self.assertIn("keep-third-party-start", claude_cfg.read_text(encoding="utf-8"))
+
+            # 5. 仅删除 Stop 写入触发器（保留读取 Hook）
+            del_w = memory_installer.delete_host_hooks(["claude"], write_only=True, home=fake_home, base_dir=mem_root)
+            self.assertTrue(del_w["ok"])
+            d_after_w = memory_installer.diagnose_host_hooks("claude", home=fake_home, base_dir=mem_root)
+            self.assertIn("Stop", d_after_w["missing_events"])
+            self.assertIn("SessionStart", d_after_w["registered_events"])
+
+            # 6. 删除全部 Hook 触发器：第三方 Hook 完好，本地记忆数据完整保留
+            del_all = memory_installer.delete_host_hooks(["claude"], write_only=False, home=fake_home, base_dir=mem_root)
+            self.assertTrue(del_all["ok"])
+            self.assertTrue(del_all["data_preserved"])
+            self.assertEqual(memory_installer.diagnose_host_hooks("claude", home=fake_home, base_dir=mem_root)["status"], "not_installed")
+            self.assertIn("keep-third-party-start", claude_cfg.read_text(encoding="utf-8"))
+            self.assertEqual(len(memory_engine.load_items(mem_root)), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

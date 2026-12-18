@@ -160,6 +160,9 @@ def create_server(
                     })
                 elif parsed.path == "/api/automations":
                     self._send({"items": automation_store.load_automations(root)})
+                elif parsed.path == "/api/hooks/diagnose":
+                    dry = qs.get("dry_run", [""])[0] in {"1", "true"}
+                    self._send({"diagnostics": memory_installer.diagnose_all_hooks(base_dir=root, run_dry_check=dry)})
                 else:
                     self._send({"error": f"未知路径：{parsed.path}"}, status=404)
             except Exception as exc:
@@ -352,6 +355,26 @@ def create_server(
                     mode = str(data.get("mode") or "pause_write").strip().lower()
                     keep_read = bool(data.get("keep_read", True))
                     res = memory_installer.uninstall_memory_skill(mode, keep_read=keep_read, base_dir=root)
+                    res["install_status"] = memory_installer.get_install_status(base_dir=root)
+                    self._send(res)
+                elif parsed.path == "/api/hooks/repair":
+                    tgts = data.get("targets") if isinstance(data.get("targets"), list) else None
+                    res = memory_installer.repair_host_hooks(targets=tgts, base_dir=root)
+                    res["install_status"] = memory_installer.get_install_status(base_dir=root)
+                    self._send(res)
+                elif parsed.path == "/api/hooks/rewrite":
+                    tgts = data.get("targets") if isinstance(data.get("targets"), list) else ["claude", "codex"]
+                    res = memory_installer.rewrite_host_hooks(targets=tgts, base_dir=root)
+                    res["install_status"] = memory_installer.get_install_status(base_dir=root)
+                    self._send(res)
+                elif parsed.path == "/api/hooks/delete":
+                    tgts = data.get("targets") if isinstance(data.get("targets"), list) else None
+                    res = memory_installer.delete_host_hooks(
+                        targets=tgts,
+                        write_only=bool(data.get("write_only", False)),
+                        remove_protocol=bool(data.get("remove_protocol", False)),
+                        base_dir=root,
+                    )
                     res["install_status"] = memory_installer.get_install_status(base_dir=root)
                     self._send(res)
                 elif parsed.path == "/api/agent/toggle":

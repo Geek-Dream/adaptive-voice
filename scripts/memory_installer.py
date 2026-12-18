@@ -23,6 +23,8 @@ from scripts import (  # noqa: E402
 )
 
 HOOK_MARKER = "adaptive_memory_hook.py"
+LEGACY_HOOK_MARKERS = ("adaptive_memory_hook.py", "scripts/memory_hook.py")
+HOOK_SUPPORTED_TARGETS = ("claude", "codex", "antigravity")
 MANIFEST_FILENAME = "memory_plugin_manifest.json"
 
 
@@ -66,6 +68,11 @@ def _format_hook_cmd(target: str, event: str, base_dir: Path | None = None) -> s
     )
 
 
+def _is_our_command(cmd: Any) -> bool:
+    s = str(cmd or "")
+    return any(m in s for m in LEGACY_HOOK_MARKERS)
+
+
 def _strip_our_hooks_from_list(entries: Any) -> list[Any]:
     if not isinstance(entries, list):
         return []
@@ -77,7 +84,7 @@ def _strip_our_hooks_from_list(entries: Any) -> list[Any]:
             if isinstance(sub, list):
                 new_sub = [
                     h for h in sub
-                    if not (isinstance(h, dict) and HOOK_MARKER in str(h.get("command") or ""))
+                    if not (isinstance(h, dict) and _is_our_command(h.get("command")))
                 ]
                 if new_sub:
                     copied = dict(item)
@@ -85,7 +92,7 @@ def _strip_our_hooks_from_list(entries: Any) -> list[Any]:
                     kept.append(copied)
                 continue
             # 扁平格式 {"command": "..."}
-            if HOOK_MARKER in str(item.get("command") or ""):
+            if _is_our_command(item.get("command")):
                 continue
         kept.append(item)
     return kept
@@ -345,6 +352,300 @@ def detect_local_hosts(home: Path | None = None) -> list[dict[str, Any]]:
     return out
 
 
+def _expected_events(target: str) -> tuple[str, ...]:
+    if target == "antigravity":
+        return ("SessionStart", "PreInvocation", "Stop")
+    return ("SessionStart", "UserPromptSubmit", "Stop")
+
+
+def _extract_our_commands(entries: Any) -> list[str]:
+    if not isinstance(entries, list):
+        return []
+    cmds: list[str] = []
+    for item in entries:
+        if not isinstance(item, dict):
+            continue
+        sub = item.get("hooks")
+        if isinstance(sub, list):
+            for h in sub:
+                if isinstance(h, dict) and _is_our_command(h.get("command")):
+                    cmds.append(str(h.get("command") or ""))
+        elif _is_our_command(item.get("command")):
+            cmds.append(str(item.get("command") or ""))
+    return cmds
+
+
+def _dry_run_hook(target: str, base_dir: Path | None = None) -> tuple[bool, str]:
+    """真实拉起一次 adaptive_memory_hook.py 子进程做协议与退出码自检（绝不改数据）。"""
+    import subprocess
+
+    script = (SKILL_ROOT / "hooks" / "adaptive_memory_hook.py").resolve()
+    if not script.is_file():
+        return False, f"Hook 脚本不存在：{script}"
+    cmd = [sys.executable or "python3", str(script), "--target", target, "--event", "SessionStart", "--no-auto-daemon"]
+    if base_dir is not None:
+        cmd.extend(["--base-dir", str(Path(base_dir).expanduser().resolve())])
+    try:
+        proc = subprocess.run(
+            cmd,
+            input=json.dumps({"hook_event_name": "SessionStart"}),
+            text=True,
+            capture_output=True,
+            timeout=6,
+        )
+        if proc.returncode != 0:
+            return False, f"退出码 {proc.returncode}：{(proc.stderr or proc.stdout).strip()[:120]}"
+        out = proc.stdout.strip()
+        if out:
+            json.loads(out)
+        return True, "协议干跑校验通过"
+    except Exception as exc:
+        return False, f"干跑异常：{exc}"
+
+
+def diagnose_host_hooks(
+    target: str,
+    *,
+    home: Path | None = None,
+    base_dir: Path | None = None,
+    run_dry_check: bool = False,
+) -> dict[str, Any]:
+    """全面诊断单个宿主的 Hook 健康状况：JSON 完整性、重复注册、脚本路径失效、事件缺失。"""
+    cfg_path = _host_hook_config_path(target, home=home)
+    expected = list(_expected_events(target))
+    current_script = str((SKILL_ROOT / "hooks" / "adaptive_memory_hook.py").resolve())
+    label = memory_engine.AGENT_LABELS.get(target, target)
+
+    if not cfg_path.is_file():
+        return {
+            "target": target,
+            "label": label,
+            "config_path": str(cfg_path),
+            "config_exists": False,
+            "status": "not_installed",
+            "expected_events": expected,
+            "registered_events": [],
+            "duplicate_events": [],
+            "stale_path_events": [],
+            "missing_events": expected,
+            "issues": ["尚未挂载记忆 Hook 触发器"],
+            "dry_run_ok": None,
+            "dry_run_detail": "",
+        }
+
+    issues: list[str] = []
+    try:
+        raw = json.loads(cfg_path.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            raise ValueError("配置文件根节点不是 JSON 对象")
+    except Exception as exc:
+        return {
+            "target": target,
+            "label": label,
+            "config_path": str(cfg_path),
+            "config_exists": True,
+            "status": "broken",
+            "expected_events": expected,
+            "registered_events": [],
+            "duplicate_events": [],
+            "stale_path_events": [],
+            "missing_events": expected,
+            "issues": [f"配置文件 JSON 损坏：{exc}"],
+            "dry_run_ok": False,
+            "dry_run_detail": str(exc),
+        }
+
+    hooks = raw.get("hooks")
+    if hooks is None:
+        hooks = {}
+    elif not isinstance(hooks, dict):
+        issues.append("hooks 字段格式异常（非对象），需要修复")
+        hooks = {}
+
+    registered: list[str] = []
+    duplicates: list[str] = []
+    stale_paths: list[str] = []
+    missing: list[str] = []
+    has_legacy = False
+
+    for ev in expected:
+        cmds = _extract_our_commands(hooks.get(ev))
+        if not cmds:
+            missing.append(ev)
+            continue
+        registered.append(ev)
+        if len(cmds) > 1:
+            duplicates.append(ev)
+            issues.append(f"{ev} 事件重复注册了 {len(cmds)} 条记忆 Hook")
+        for c in cmds:
+            if "scripts/memory_hook.py" in c:
+                has_legacy = True
+                stale_paths.append(ev)
+            elif current_script not in c:
+                stale_paths.append(ev)
+                issues.append(f"{ev} 事件指向旧路径或无效脚本路径")
+
+    if has_legacy:
+        issues.append("检测到已弃用的旧版 AgentRelay 内置 scripts/memory_hook.py 残留")
+
+    stale_paths = sorted(set(stale_paths))
+    if not registered and not issues:
+        status = "not_installed"
+        issues.append("尚未挂载记忆 Hook 触发器")
+    elif issues or (registered and missing):
+        if missing and registered:
+            issues.append(f"缺少事件：{', '.join(missing)}")
+        status = "broken" if stale_paths or has_legacy else "degraded"
+    else:
+        status = "healthy"
+
+    dry_ok: bool | None = None
+    dry_detail = ""
+    if run_dry_check and status != "not_installed":
+        dry_ok, dry_detail = _dry_run_hook(target, base_dir=base_dir)
+        if not dry_ok:
+            status = "broken"
+            issues.append(f"协议自检失败：{dry_detail}")
+
+    return {
+        "target": target,
+        "label": label,
+        "config_path": str(cfg_path),
+        "config_exists": True,
+        "status": status,
+        "expected_events": expected,
+        "registered_events": registered,
+        "duplicate_events": duplicates,
+        "stale_path_events": stale_paths,
+        "missing_events": missing,
+        "issues": issues,
+        "dry_run_ok": dry_ok,
+        "dry_run_detail": dry_detail,
+    }
+
+
+def diagnose_all_hooks(
+    targets: list[str] | None = None,
+    *,
+    home: Path | None = None,
+    base_dir: Path | None = None,
+    run_dry_check: bool = False,
+) -> list[dict[str, Any]]:
+    t_list = [t for t in (targets or list(HOOK_SUPPORTED_TARGETS)) if t in HOOK_SUPPORTED_TARGETS]
+    return [diagnose_host_hooks(t, home=home, base_dir=base_dir, run_dry_check=run_dry_check) for t in t_list]
+
+
+def repair_host_hooks(
+    targets: list[str] | None = None,
+    *,
+    home: Path | None = None,
+    base_dir: Path | None = None,
+) -> dict[str, Any]:
+    """智能体检并修复 Hook：修损坏结构、去重、修失效路径、补齐缺失事件，严格保留第三方 Hook。"""
+    t_list = [t for t in (targets or list(HOOK_SUPPORTED_TARGETS)) if t in HOOK_SUPPORTED_TARGETS]
+    results: list[dict[str, Any]] = []
+    repaired_count = 0
+
+    for t in t_list:
+        diag = diagnose_host_hooks(t, home=home, base_dir=base_dir, run_dry_check=True)
+        cfg_path = _host_hook_config_path(t, home=home)
+        if diag["status"] == "not_installed" and not targets:
+            results.append({"target": t, "action": "skipped_not_installed", "before": diag, "after": diag})
+            continue
+        if diag["status"] == "healthy":
+            results.append({"target": t, "action": "already_healthy", "before": diag, "after": diag})
+            continue
+
+        # 若配置文件 JSON 损坏，先备份坏文件再重建安全结构
+        if cfg_path.is_file():
+            try:
+                parsed = json.loads(cfg_path.read_text(encoding="utf-8"))
+                if not isinstance(parsed, dict):
+                    raise ValueError("not dict")
+            except Exception:
+                bak = cfg_path.with_suffix(cfg_path.suffix + ".corrupt.bak")
+                shutil.copy2(cfg_path, bak)
+                memory_engine._atomic_write_json(cfg_path, {"hooks": {}})
+
+        register_host_hooks(t, home=home, base_dir=base_dir)
+        try:
+            memory_engine.toggle_agent_memory(t, True, home=home, base_dir=base_dir)
+        except Exception:
+            pass
+        after = diagnose_host_hooks(t, home=home, base_dir=base_dir, run_dry_check=True)
+        repaired_count += 1
+        results.append({"target": t, "action": "repaired", "before": diag, "after": after})
+
+    return {
+        "ok": True,
+        "repaired_count": repaired_count,
+        "results": results,
+        "diagnostics": diagnose_all_hooks(home=home, base_dir=base_dir),
+    }
+
+
+def rewrite_host_hooks(
+    targets: list[str] | None = None,
+    *,
+    home: Path | None = None,
+    base_dir: Path | None = None,
+) -> dict[str, Any]:
+    """强制重写 Hook：彻底清空所有旧记忆 Hook（含遗留残留），用当前最新路径全新重写并干跑校验（保留第三方 Hook）。"""
+    t_list = [t for t in (targets or ["claude", "codex"]) if t in HOOK_SUPPORTED_TARGETS]
+    rewritten: list[dict[str, Any]] = []
+    for t in t_list:
+        unregister_host_hooks(t, home=home)
+        reg = register_host_hooks(t, home=home, base_dir=base_dir)
+        try:
+            memory_engine.toggle_agent_memory(t, True, home=home, base_dir=base_dir)
+        except Exception:
+            pass
+        diag = diagnose_host_hooks(t, home=home, base_dir=base_dir, run_dry_check=True)
+        rewritten.append({"target": t, "registered": reg, "diagnosis": diag})
+
+    return {
+        "ok": all(item["diagnosis"]["status"] == "healthy" for item in rewritten),
+        "rewritten_count": len(rewritten),
+        "results": rewritten,
+        "diagnostics": diagnose_all_hooks(home=home, base_dir=base_dir),
+    }
+
+
+def delete_host_hooks(
+    targets: list[str] | None = None,
+    *,
+    write_only: bool = False,
+    remove_protocol: bool = False,
+    home: Path | None = None,
+    base_dir: Path | None = None,
+) -> dict[str, Any]:
+    """精准删除指定宿主的记忆 Hook 触发器（不删除任何本地记忆数据，绝不误删第三方 Hook）。"""
+    t_list = [t for t in (targets or list(HOOK_SUPPORTED_TARGETS)) if t in HOOK_SUPPORTED_TARGETS]
+    events_only = ("Stop",) if write_only else None
+    deleted: list[dict[str, Any]] = []
+    for t in t_list:
+        res = unregister_host_hooks(t, events_only=events_only, home=home)
+        if remove_protocol and not write_only:
+            try:
+                memory_engine.toggle_agent_memory(t, False, home=home, base_dir=base_dir)
+            except Exception:
+                pass
+        deleted.append(res)
+
+    return {
+        "ok": True,
+        "write_only": bool(write_only),
+        "data_preserved": True,
+        "deleted": deleted,
+        "diagnostics": diagnose_all_hooks(home=home, base_dir=base_dir),
+        "message": (
+            f"已删除 {', '.join(t_list)} 的 Stop 写入触发器（读取 Hook 与全部本地数据保留）"
+            if write_only
+            else f"已删除 {', '.join(t_list)} 的全部记忆 Hook 触发器（本地记忆数据完整保留，随时可一键重写恢复）"
+        ),
+    }
+
+
 def get_install_status(home: Path | None = None, base_dir: Path | None = None) -> dict[str, Any]:
     mp = manifest_path(home)
     mf = _read_json_obj(mp) if mp.is_file() else {}
@@ -358,6 +659,7 @@ def get_install_status(home: Path | None = None, base_dir: Path | None = None) -
         "storage_dir": str(root),
         "targets": list(mf.get("targets") or []),
         "detected_hosts": detect_local_hosts(home),
+        "hook_diagnostics": diagnose_all_hooks(home=home, base_dir=root),
         "write_enabled": bool(cfg.get("write_enabled", False)) if installed else False,
         "read_enabled": bool(cfg.get("read_enabled", False)),
         "daemon_running": bool(daemon.get("running")),
@@ -384,6 +686,25 @@ def main(argv: list[str] | None = None) -> int:
     p_st = sub.add_parser("status")
     p_st.add_argument("--base-dir", default="")
 
+    p_hc = sub.add_parser("hook-check", help="体检所有宿主的 Hook 健康状况")
+    p_hc.add_argument("--targets", default="")
+    p_hc.add_argument("--dry-run", action="store_true")
+    p_hc.add_argument("--base-dir", default="")
+
+    p_hr = sub.add_parser("hook-repair", help="一键修复重复、失效路径、缺事件或损坏结构的 Hook")
+    p_hr.add_argument("--targets", default="")
+    p_hr.add_argument("--base-dir", default="")
+
+    p_hw = sub.add_parser("hook-rewrite", help="强制清空旧 Hook 并全新重写标准三事件 Hook")
+    p_hw.add_argument("--targets", default="claude,codex")
+    p_hw.add_argument("--base-dir", default="")
+
+    p_hd = sub.add_parser("hook-delete", help="仅删除记忆 Hook 触发器（保留本地记忆数据）")
+    p_hd.add_argument("--targets", default="")
+    p_hd.add_argument("--write-only", action="store_true", help="仅删除 Stop 写入触发，保留读取 Hook")
+    p_hd.add_argument("--remove-protocol", action="store_true", help="同时清理 CLAUDE.md/AGENTS.md 协议块")
+    p_hd.add_argument("--base-dir", default="")
+
     args = parser.parse_args(argv)
     bdir = Path(args.base_dir).expanduser().resolve() if getattr(args, "base_dir", "") else None
 
@@ -392,6 +713,18 @@ def main(argv: list[str] | None = None) -> int:
         res = install_memory_skill(targets=tgts, base_dir=bdir, start_daemon=not args.no_daemon)
     elif args.cmd == "uninstall":
         res = uninstall_memory_skill(args.mode, keep_read=not args.no_keep_read, base_dir=bdir)
+    elif args.cmd == "hook-check":
+        tgts = [x.strip().lower() for x in args.targets.split(",") if x.strip()] or None
+        res = {"diagnostics": diagnose_all_hooks(targets=tgts, base_dir=bdir, run_dry_check=args.dry_run)}
+    elif args.cmd == "hook-repair":
+        tgts = [x.strip().lower() for x in args.targets.split(",") if x.strip()] or None
+        res = repair_host_hooks(targets=tgts, base_dir=bdir)
+    elif args.cmd == "hook-rewrite":
+        tgts = [x.strip().lower() for x in args.targets.split(",") if x.strip()]
+        res = rewrite_host_hooks(targets=tgts, base_dir=bdir)
+    elif args.cmd == "hook-delete":
+        tgts = [x.strip().lower() for x in args.targets.split(",") if x.strip()] or None
+        res = delete_host_hooks(targets=tgts, write_only=args.write_only, remove_protocol=args.remove_protocol, base_dir=bdir)
     else:
         res = get_install_status(base_dir=bdir)
 
