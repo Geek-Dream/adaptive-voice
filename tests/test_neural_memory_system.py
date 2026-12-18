@@ -466,9 +466,10 @@ class WebServerAndInstallerTests(unittest.TestCase):
             self.assertIn("keep-third-party", final_text)
             self.assertNotIn("adaptive_memory_hook.py", final_text)
 
-    def test_run_launcher_menu_defaults_to_web_and_selects_agents(self) -> None:
+    def test_run_launcher_opens_web_directly_without_terminal_menu(self) -> None:
         import importlib.machinery
         import importlib.util
+        from unittest import mock
 
         loader = importlib.machinery.SourceFileLoader("run_launcher_mod", str(REPO_ROOT / "run"))
         spec = importlib.util.spec_from_loader("run_launcher_mod", loader)
@@ -476,15 +477,15 @@ class WebServerAndInstallerTests(unittest.TestCase):
         run_mod = importlib.util.module_from_spec(spec)
         loader.exec_module(run_mod)
 
-        # 直接回车默认打开 Web
-        self.assertEqual(run_mod._choose_action(False, input_fn=lambda _: ""), "web")
-        self.assertEqual(run_mod._choose_action(True, input_fn=lambda _: "1"), "install")
-        self.assertEqual(run_mod._choose_action(True, input_fn=lambda _: "2"), "reinstall")
-        self.assertEqual(run_mod._choose_action(True, input_fn=lambda _: "3"), "uninstall")
-
-        # 编号勾选 Agent
-        selected = run_mod._prompt_select_agents(input_fn=lambda _: "1,2")
-        self.assertEqual(selected, ["claude", "codex"])
+        called: dict[str, object] = {}
+        with mock.patch.object(
+            run_mod.memory_web_server,
+            "run_web_console",
+            side_effect=lambda port=0, open_browser=True: called.update({"port": port, "open_browser": open_browser}),
+        ):
+            rc = run_mod.main(["--no-browser", "--no-daemon"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(called, {"port": 0, "open_browser": False})
 
 
 if __name__ == "__main__":

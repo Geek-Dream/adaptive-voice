@@ -169,7 +169,7 @@ th{{color:var(--muted);font-weight:500}}
       </button>
     </div>
     <div class="rail-spacer"></div>
-    <button class="btn danger" onclick="closeConsole()">完成并关闭 Web 服务</button>
+    <button class="btn danger" id="close-web-btn" onclick="closeConsole()">完成并关闭 Web 服务</button>
   </aside>
 
   <main class="main">
@@ -1758,6 +1758,11 @@ function confirmWebPurgeAll(){{
 
 renderTopStatus();
 renderPortrait();
+// 嵌入到 AgentRelay 等宿主页面（?embed=1）时隐藏独立关闭按钮，融为一体
+if(new URLSearchParams(location.search).get('embed') === '1'){{
+  const cb = $('#close-web-btn');
+  if(cb) cb.style.display = 'none';
+}}
 if(!SNAP.install_status || !SNAP.install_status.installed){{
   setTimeout(()=>openSetupModal(true), 220);
 }}
