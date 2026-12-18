@@ -54,9 +54,14 @@ KNOWN_AGENT_IDS = [a["id"] for a in KNOWN_AGENTS]
 AGENT_LABELS = {a["id"]: a["label"] for a in KNOWN_AGENTS}
 AGENT_LABELS["manual"] = "手动新增"
 
+# 精准敏感凭据检测：仅匹配真实赋值/密钥格式/证件号，避免误杀讨论“token/密码概念”的普通技术文档
 SENSITIVE_RE = re.compile(
-    r"(密码|口令|密钥|私钥|银行卡|身份证|token|secret|api[_-]?key|password|passwd|jwt|"
-    r"sk-[a-zA-Z0-9]{12,}|ghp_[a-zA-Z0-9]{16,}|Bearer\s+[A-Za-z0-9\-._~+/]+=*)",
+    r"(sk-[a-zA-Z0-9]{16,}|ghp_[a-zA-Z0-9]{16,}|glpat-[a-zA-Z0-9\-_]{16,}|"
+    r"Bearer\s+[A-Za-z0-9\-._~+/]{16,}=*|"
+    r"eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|"
+    r"(?:密码|口令|password|passwd|api[_-]?key|secret[_-]?key|access[_-]?token)\s*[:：=是为]\s*['\"]?[^\s，。,;；'\"`]{4,}|"
+    r"(?:银行卡号?|卡号)\s*[:：=]?\s*\d{16,19}|"
+    r"-----BEGIN\s+(?:RSA\s+|EC\s+|OPENSSH\s+)?PRIVATE\s+KEY-----)",
     re.IGNORECASE,
 )
 TOKEN_RE = re.compile(r"[a-zA-Z0-9_./:-]{2,}|[\u4e00-\u9fff]{2,}")

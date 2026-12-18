@@ -24,8 +24,9 @@ from pathlib import Path
 from typing import Any, Mapping
 
 try:
-    from scripts import code_audit_store, memory_engine, neural_portrait, symbol_protocol
+    from scripts import automation_store, code_audit_store, memory_engine, neural_portrait, symbol_protocol
 except ImportError:
+    import automation_store  # type: ignore[no-redef]
     import code_audit_store  # type: ignore[no-redef]
     import memory_engine  # type: ignore[no-redef]
     import neural_portrait  # type: ignore[no-redef]
@@ -250,11 +251,24 @@ def _validate_and_dispatch(task: Mapping[str, Any], base_dir: Path | None = None
             raise ValueError("memory_upsert 缺少 title 和 content")
         payload.setdefault("write_origin", task.get("event_hint") or "explicit_write")
         res = memory_engine.upsert_item(payload, base_dir=base_dir)
+        try:
+            neural_portrait.sync_memory_item_to_graph(res, base_dir=base_dir)
+        except Exception:
+            pass
         return {
             "event_type": res.get("_event_type", "explicit_write"),
             "is_sensitive": bool(res.get("_is_sensitive")),
             "summary": f"记忆「{res.get('title', '')}」({res.get('id', '')})",
             "result_id": res.get("id"),
+        }
+
+    if kind == "automation_upsert":
+        atask = automation_store.create_automation_by_agent(payload, source_agent=source_agent, base_dir=base_dir)
+        return {
+            "event_type": "explicit_write",
+            "is_sensitive": False,
+            "summary": f"自动化任务「{atask['title']}」({atask['task_type']})",
+            "result_id": atask["id"],
         }
 
     if kind == "memory_cross_verify":
@@ -297,6 +311,7 @@ def _validate_and_dispatch(task: Mapping[str, Any], base_dir: Path | None = None
         tr = neural_portrait.record_music_play(
             str(payload.get("title") or ""),
             artist=str(payload.get("artist") or ""),
+            player=str(payload.get("player") or ""),
             mood_tags=payload.get("mood_tags"),
             increment=int(payload.get("increment") or 1),
             base_dir=base_dir,
@@ -518,6 +533,143 @@ def list_dead_letters(base_dir: Path | None = None) -> list[dict[str, Any]]:
     return out
 
 
+def inspect_queues(base_dir: Path | None = None) -> dict[str, list[dict[str, Any]]]:
+    """检视所有队列分区的完整明细（inbox / retry / failed / emergency）。"""
+    dirs = ensure_queue_dirs(base_dir)
+    res: dict[str, list[dict[str, Any]]] = {}
+    for bucket in ("inbox", "retry", "failed", "emergency"):
+        rows: list[dict[str, Any]] = []
+        for fp in sorted(dirs[bucket].glob("*.json"), reverse=True)[:60]:
+            try:
+                obj = json.loads(fp.read_text(encoding="utf-8"))
+                if not isinstance(obj, dict):
+                    obj = {"task_id": fp.stem, "kind": "corrupted"}
+            except Exception as exc:
+                obj = {"task_id": fp.stem, "kind": "corrupted", "last_error": str(exc)}
+            payload = obj.get("payload") if isinstance(obj.get("payload"), dict) else {}
+            rows.append(
+                {
+                    "bucket": bucket,
+                    "task_id": str(obj.get("task_id") or fp.stem),
+                    "kind": str(obj.get("kind") or "unknown"),
+                    "source_agent": str(obj.get("source_agent") or "unknown"),
+                    "title": str(payload.get("title") or payload.get("label") or payload.get("summary") or obj.get("kind") or fp.stem)[:100],
+                    "content_preview": str(payload.get("content") or payload.get("summary") or json.dumps(payload, ensure_ascii=False))[:320],
+                    "attempts": int(obj.get("attempts") or 0),
+                    "max_retries": int(obj.get("max_retries") or MAX_RETRIES),
+                    "last_error": str(obj.get("last_error") or ""),
+                    "created_at": str(obj.get("created_at") or ""),
+                    "last_attempt_at": str(obj.get("last_attempt_at") or ""),
+                    "file": str(fp),
+                }
+            )
+        res[bucket] = rows
+    return res
+
+
+def _find_task_file(task_id: str, base_dir: Path | None = None) -> tuple[str, Path] | None:
+    dirs = ensure_queue_dirs(base_dir)
+    for bucket in ("failed", "retry", "inbox", "emergency"):
+        for fp in dirs[bucket].glob("*.json"):
+            if fp.stem == task_id:
+                return bucket, fp
+            try:
+                obj = json.loads(fp.read_text(encoding="utf-8"))
+                if isinstance(obj, dict) and str(obj.get("task_id") or "") == task_id:
+                    return bucket, fp
+            except Exception:
+                continue
+    return None
+
+
+def requeue_task(task_id: str, *, allow_sensitive: bool = False, base_dir: Path | None = None) -> dict[str, Any]:
+    """单条任务重新入队（可选标记允许敏感写入），并清除对应失败告警。"""
+    found = _find_task_file(task_id, base_dir)
+    if found is None:
+        raise KeyError(f"队列中未找到任务：{task_id}")
+    _bucket, fp = found
+    dirs = ensure_queue_dirs(base_dir)
+    task = json.loads(fp.read_text(encoding="utf-8"))
+    task["attempts"] = 0
+    task["last_error"] = ""
+    if allow_sensitive and isinstance(task.get("payload"), dict):
+        task["payload"]["allow_sensitive"] = True
+    dst = dirs["inbox"] / fp.name
+    memory_engine._atomic_write_json(dst, task)
+    if fp != dst:
+        fp.unlink(missing_ok=True)
+    # 清除该 task 的活跃告警
+    alerts = load_alerts(base_dir)
+    changed = False
+    for a in alerts:
+        if a.get("task_id") == task_id and not a.get("acknowledged"):
+            a["acknowledged"] = True
+            a["acknowledged_at"] = _now_iso()
+            changed = True
+    if changed:
+        save_alerts(alerts, base_dir)
+    return {"ok": True, "task_id": task_id, "requeued_to": str(dst)}
+
+
+def force_consume_task(task_id: str, *, allow_sensitive: bool = False, base_dir: Path | None = None) -> dict[str, Any]:
+    """用户或 Agent 主动立刻消费并写入指定队列任务（绕过等待，立即返回结果）。"""
+    found = _find_task_file(task_id, base_dir)
+    if found is None:
+        raise KeyError(f"队列中未找到任务：{task_id}")
+    _bucket, fp = found
+    task = json.loads(fp.read_text(encoding="utf-8"))
+    if allow_sensitive and isinstance(task.get("payload"), dict):
+        task["payload"]["allow_sensitive"] = True
+    outcome = _validate_and_dispatch(task, base_dir=base_dir)
+    fp.unlink(missing_ok=True)
+    # 清除该 task 的活跃告警
+    alerts = load_alerts(base_dir)
+    changed = False
+    for a in alerts:
+        if a.get("task_id") == task_id and not a.get("acknowledged"):
+            a["acknowledged"] = True
+            a["acknowledged_at"] = _now_iso()
+            changed = True
+    if changed:
+        save_alerts(alerts, base_dir)
+    cfg = memory_engine.load_config(base_dir)
+    sym_cfg = cfg.get("symbol_protocol")
+    ev_type = str(outcome.get("event_type") or "explicit_write")
+    _append_event(
+        {
+            "at": _now_iso(),
+            "task_id": task_id,
+            "kind": task.get("kind"),
+            "source_agent": task.get("source_agent", "manual"),
+            "event_type": ev_type,
+            "symbol": symbol_protocol.resolve_symbol(ev_type, sym_cfg),
+            "badge": symbol_protocol.format_badge(ev_type, f"[主动消费] {outcome.get('summary', '')}", sym_cfg),
+            "status": "ok",
+            "result_id": outcome.get("result_id"),
+        },
+        base_dir=base_dir,
+    )
+    return {"ok": True, "task_id": task_id, "outcome": outcome}
+
+
+def delete_queue_task(task_id: str, base_dir: Path | None = None) -> bool:
+    found = _find_task_file(task_id, base_dir)
+    if found is None:
+        return False
+    _bucket, fp = found
+    fp.unlink(missing_ok=True)
+    alerts = load_alerts(base_dir)
+    changed = False
+    for a in alerts:
+        if a.get("task_id") == task_id and not a.get("acknowledged"):
+            a["acknowledged"] = True
+            a["acknowledged_at"] = _now_iso()
+            changed = True
+    if changed:
+        save_alerts(alerts, base_dir)
+    return True
+
+
 def _pid_alive(pid: int) -> bool:
     if pid <= 0:
         return False
@@ -636,11 +788,18 @@ def main(argv: list[str] | None = None) -> int:
     signal.signal(signal.SIGINT, _stop)
 
     last_audit = 0.0
+    last_auto = 0.0
     while running:
         try:
             process_queue_once(bdir)
             cfg = memory_engine.load_config(bdir)
             now_t = time.monotonic()
+            if now_t - last_auto >= 15.0:
+                try:
+                    automation_store.run_due_automations(bdir)
+                except Exception:
+                    pass
+                last_auto = now_t
             audit_iv = max(60, int(cfg.get("audit_interval_sec") or 300))
             if now_t - last_audit >= audit_iv:
                 memory_engine.audit_and_repair(bdir)

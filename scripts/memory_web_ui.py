@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""独立双栏 Web 管理控制台前端渲染器（全站 Toggle Switch + 交互式 SVG 神经网图谱 + 私人管家歌单 + 9 项分级高敏权限，零外部依赖）。"""
+"""独立双栏 Web 管理控制台前端渲染器（紧凑记忆卡片 + 右上角队列死信检视 + 自动化辅助面板 + 统一定制下拉框 + 交互式 SVG 图谱，零外部依赖）。"""
 from __future__ import annotations
 
 import json
@@ -27,7 +27,7 @@ def render_page(snapshot: dict[str, Any]) -> str:
 *{{box-sizing:border-box}}
 html,body{{margin:0;padding:0;height:100%;background:var(--bg);color:var(--text);font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}}
 button,input,select,textarea{{font:inherit;color:var(--text)}}
-.app{{display:grid;grid-template-columns:248px 1fr;min-height:100vh}}
+.app{{display:grid;grid-template-columns:232px 1fr;min-height:100vh}}
 .rail{{background:#0e1529;border-right:1px solid var(--line);padding:20px 14px;display:flex;flex-direction:column;gap:14px}}
 .brand{{padding:6px 10px}}
 .brand h1{{margin:0;font-size:17px;letter-spacing:.3px;display:flex;align-items:center;gap:8px}}
@@ -41,20 +41,24 @@ button,input,select,textarea{{font:inherit;color:var(--text)}}
 .badge.warn{{background:rgba(245,183,79,.18);color:var(--warn)}}
 .badge.danger{{background:rgba(255,92,114,.22);color:var(--danger)}}
 .badge.pink{{background:rgba(255,110,199,.2);color:var(--pink)}}
-.rail-card{{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px;font-size:12px;color:var(--muted)}}
-.rail-card strong{{color:var(--text);display:block;margin-bottom:4px}}
+.badge.purple{{background:rgba(165,123,255,.22);color:#cfb6ff}}
 .rail-spacer{{flex:1}}
 .main{{display:flex;flex-direction:column;min-width:0}}
-.topbar{{display:flex;align-items:center;justify-content:space-between;padding:14px 24px;border-bottom:1px solid var(--line);background:#0d1427;position:sticky;top:0;z-index:20}}
-.top-left{{display:flex;align-items:center;gap:12px;flex-wrap:wrap}}
-.top-right{{display:flex;align-items:center;gap:10px;flex-wrap:wrap}}
+.topbar{{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 22px;border-bottom:1px solid var(--line);background:#0d1427;position:sticky;top:0;z-index:20;flex-wrap:wrap}}
+.top-left{{display:flex;align-items:center;gap:10px;flex-wrap:wrap}}
+.top-right{{display:flex;align-items:center;gap:8px;flex-wrap:wrap}}
 .pill{{display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border-radius:999px;background:var(--card);border:1px solid var(--line);font-size:12px;color:var(--muted)}}
-.dot{{width:8px;height:8px;border-radius:50%;background:var(--accent2)}}
+.pill.clickable{{cursor:pointer;transition:.15s}}
+.pill.clickable:hover{{border-color:var(--accent);color:var(--text);background:#1c294f}}
+.pill.has-dead{{border-color:rgba(255,92,114,.8);background:rgba(255,92,114,.14);color:#ffd0d7}}
+.path-pill{{max-width:210px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}}
+.dot{{width:8px;height:8px;border-radius:50%;background:var(--accent2);flex-shrink:0}}
 .dot.off{{background:var(--danger)}}
-.content{{padding:22px 24px 64px;max-width:1380px;width:100%}}
+.content{{padding:20px 24px 64px;max-width:1400px;width:100%}}
 .view{{display:none}}.view.active{{display:block}}
-.subtabs{{display:flex;gap:8px;margin-bottom:18px;flex-wrap:wrap}}
-.subtab{{padding:8px 14px;border-radius:9px;border:1px solid var(--line);background:var(--panel);color:var(--muted);cursor:pointer}}
+.subtabs{{display:flex;gap:8px;margin-bottom:16px;flex-wrap:wrap}}
+.subtab{{padding:8px 14px;border-radius:9px;border:1px solid var(--line);background:var(--panel);color:var(--muted);cursor:pointer;transition:.15s}}
+.subtab:hover{{color:var(--text);border-color:var(--line2)}}
 .subtab.active{{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}}
 .subview{{display:none}}.subview.active{{display:block}}
 .grid-2{{display:grid;grid-template-columns:1.18fr 1fr;gap:16px}}
@@ -74,8 +78,24 @@ button,input,select,textarea{{font:inherit;color:var(--text)}}
 .btn.ok{{background:rgba(56,211,159,.18);border-color:var(--accent2);color:var(--accent2)}}
 .btn.danger{{background:rgba(255,92,114,.18);border-color:var(--danger);color:#ff8999}}
 .btn:disabled{{opacity:.45;cursor:not-allowed}}
-input[type=text],input[type=number],select,textarea{{width:100%;padding:8px 10px;border-radius:8px;border:1px solid var(--line2);background:#0f172e;color:var(--text)}}
-textarea{{min-height:78px;resize:vertical}}
+
+/* 统一美观表单与定制下拉框 */
+input[type=text],input[type=number],textarea,select{{
+  width:100%;padding:8px 11px;border-radius:9px;border:1px solid var(--line2);
+  background:#0f172e;color:var(--text);outline:none;transition:border-color .15s,box-shadow .15s
+}}
+input[type=text]:focus,input[type=number]:focus,textarea:focus,select:focus{{
+  border-color:var(--accent);box-shadow:0 0 0 3px rgba(91,140,255,.18)
+}}
+select{{
+  appearance:none;-webkit-appearance:none;-moz-appearance:none;
+  padding-right:34px;cursor:pointer;
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%239aa8cf' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
+  background-repeat:no-repeat;background-position:right 11px center;background-size:14px;
+}}
+select:hover{{border-color:#4b63a6;background-color:#131d3a}}
+select option{{background:#121931;color:#e9eefc}}
+textarea{{min-height:76px;resize:vertical}}
 .field{{margin-bottom:12px}}
 .field label{{display:block;font-size:12px;color:var(--muted);margin-bottom:5px}}
 .row{{display:flex;gap:10px;align-items:center;flex-wrap:wrap}}
@@ -98,6 +118,16 @@ svg#neural-svg{{width:100%;height:100%;display:block}}
 .graph-legend{{display:flex;gap:10px;flex-wrap:wrap;font-size:12px;color:var(--muted);margin-top:8px}}
 .legend-item{{display:inline-flex;align-items:center;gap:5px}}
 .legend-dot{{width:10px;height:10px;border-radius:50%;display:inline-block}}
+
+/* 固定高度紧凑记忆列表（点击弹窗查看详情） */
+.mem-scroll-box{{max-height:540px;overflow-y:auto;padding-right:4px;display:flex;flex-direction:column;gap:8px}}
+.mem-compact{{border:1px solid var(--line);border-radius:10px;padding:11px 14px;background:#121b34;cursor:pointer;transition:border-color .15s,background .15s}}
+.mem-compact:hover{{border-color:#4b67b5;background:#172242}}
+.mem-compact-top{{display:flex;justify-content:space-between;align-items:center;gap:10px}}
+.mem-compact-title{{font-weight:600;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:620px}}
+.mem-compact-sum{{margin-top:5px;color:#b8c6eb;font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}}
+.mem-compact-meta{{margin-top:5px;display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:11.5px;color:var(--muted)}}
+
 .list-item{{border:1px solid var(--line);border-radius:10px;padding:13px;background:#121b34;margin-bottom:10px}}
 .collector-card{{border:1px solid var(--line);border-radius:11px;padding:14px;background:#111a33;display:flex;flex-direction:column;justify-content:space-between;gap:10px;transition:border-color .15s}}
 .collector-card.armed{{border-color:rgba(255,92,114,.65);background:linear-gradient(180deg,rgba(255,92,114,.07),#111a33)}}
@@ -113,7 +143,8 @@ th,td{{padding:10px;border-bottom:1px solid var(--line);text-align:left;vertical
 th{{color:var(--muted);font-weight:500}}
 .modal-mask{{position:fixed;inset:0;background:rgba(4,7,18,.78);display:none;align-items:center;justify-content:center;z-index:100;padding:16px}}
 .modal-mask.show{{display:flex}}
-.modal{{background:var(--panel);border:1px solid var(--line2);border-radius:14px;max-width:560px;width:100%;padding:22px;box-shadow:0 24px 64px rgba(0,0,0,.55)}}
+.modal{{background:var(--panel);border:1px solid var(--line2);border-radius:14px;max-width:600px;width:100%;padding:22px;box-shadow:0 24px 64px rgba(0,0,0,.55);max-height:88vh;overflow-y:auto}}
+.modal.wide{{max-width:780px}}
 .danger-modal{{border:2px solid var(--danger)}}
 .danger-icon{{width:44px;height:44px;border-radius:50%;background:rgba(255,92,114,.2);border:2px solid var(--danger);color:var(--danger);font-size:24px;font-weight:800;display:flex;align-items:center;justify-content:center;flex-shrink:0}}
 .toast{{position:fixed;right:22px;bottom:22px;background:#1d2b57;border:1px solid var(--accent);padding:10px 15px;border-radius:9px;box-shadow:0 10px 28px rgba(0,0,0,.4);display:none;z-index:120}}
@@ -137,14 +168,6 @@ th{{color:var(--muted);font-weight:500}}
         <span class="badge" id="nav-mem-badge">0</span>
       </button>
     </div>
-    <div class="rail-card">
-      <strong>异步队列守护</strong>
-      <div id="rail-daemon-info">加载中...</div>
-    </div>
-    <div class="rail-card">
-      <strong>存储路径</strong>
-      <div id="rail-storage-dir" style="word-break:break-all"></div>
-    </div>
     <div class="rail-spacer"></div>
     <button class="btn danger" onclick="closeConsole()">完成并关闭 Web 服务</button>
   </aside>
@@ -153,12 +176,17 @@ th{{color:var(--muted);font-weight:500}}
     <header class="topbar">
       <div class="top-left">
         <strong id="page-title">人物肖像与神经网图谱</strong>
-        <span class="pill"><span class="dot" id="write-dot"></span><span id="write-pill-txt">读写正常</span></span>
+        <span class="pill"><span class="dot" id="write-dot"></span><span id="write-pill-txt">写入正常</span></span>
         <span class="pill"><span class="dot" id="portrait-dot"></span><span id="portrait-pill-txt">肖像开启</span></span>
       </div>
       <div class="top-right">
-        <button class="btn" onclick="refreshAll()">刷新状态</button>
-        <button class="btn ok" onclick="exportBundle()">导出备份 JSON</button>
+        <button class="pill clickable" id="top-daemon-pill" onclick="openQueueInspector()" title="点击查看异步队列与死信详情，支持主动重发与强制写入">
+          <span class="dot" id="daemon-dot"></span>
+          <span id="top-daemon-txt">队列守护 加载中...</span>
+        </button>
+        <button class="pill clickable path-pill" id="top-path-pill" onclick="copyStoragePath()" title="点击复制本地记忆存储目录">📁 ...</button>
+        <button class="btn sm" onclick="refreshAll()">刷新</button>
+        <button class="btn sm ok" onclick="exportBundle()">导出备份</button>
       </div>
     </header>
 
@@ -171,7 +199,7 @@ th{{color:var(--muted);font-weight:500}}
           <div class="card-head" style="margin-bottom:0">
             <div>
               <h2>人物肖像总控开关</h2>
-              <div class="muted">关闭后立即禁止所有 Agent 记录和注入任何个人生活、健康、听歌与人际肖像信息。</div>
+              <div class="muted">关闭后立即禁止所有 Agent 记录和注入任何个人生活、健康、喜好与人际肖像信息。</div>
             </div>
             <div class="row" style="gap:18px">
               <label class="sw ok-sw"><input type="checkbox" id="chk-portrait-enabled" onchange="savePortraitQuick()"><span class="sw-track"></span><span>开启人物肖像系统</span></label>
@@ -187,10 +215,13 @@ th{{color:var(--muted);font-weight:500}}
           <div class="card">
             <div class="card-head">
               <div>
-                <h3>神经网关联图谱（可拖拽节点）</h3>
-                <div class="muted">关联人际、健康、作息、常听歌曲与项目；点击节点可查看或删除。</div>
+                <h3>神经网关联图谱（自动同步 · 可拖拽节点）</h3>
+                <div class="muted">自动关联项目记忆、人际、健康、作息与生活喜好；每 5 秒静默同步新节点。</div>
               </div>
-              <button class="btn primary" onclick="openNodeModal()">+ 新增节点/关联</button>
+              <div class="row">
+                <button class="btn sm" onclick="syncMemoriesToGraph()">同步全部记忆</button>
+                <button class="btn sm primary" onclick="openNodeModal()">+ 新增节点</button>
+              </div>
             </div>
             <div class="graph-wrap">
               <svg id="neural-svg" viewBox="0 0 700 430"></svg>
@@ -200,19 +231,19 @@ th{{color:var(--muted);font-weight:500}}
               <span class="legend-item"><i class="legend-dot" style="background:#38d39f"></i>人际关系</span>
               <span class="legend-item"><i class="legend-dot" style="background:#ff5c72"></i>健康关注</span>
               <span class="legend-item"><i class="legend-dot" style="background:#f5b74f"></i>作息习惯</span>
-              <span class="legend-item"><i class="legend-dot" style="background:#ff6ec7"></i>常听歌曲</span>
+              <span class="legend-item"><i class="legend-dot" style="background:#ff6ec7"></i>听歌喜好</span>
               <span class="legend-item"><i class="legend-dot" style="background:#a57bff"></i>项目/资料</span>
-              <span class="legend-item"><i class="legend-dot" style="background:#39c6e8"></i>其他事件</span>
+              <span class="legend-item"><i class="legend-dot" style="background:#39c6e8"></i>偏好/事件</span>
             </div>
             <div id="node-inspector" class="list-item" style="margin-top:12px;display:none"></div>
           </div>
 
-          <!-- 核心画像 + Agent 自主情境关怀（去掉死板定时） -->
+          <!-- 核心画像 + 灵活 Agent 自主关怀（不写死任何具体关心行为） -->
           <div class="card">
             <div class="card-head">
               <div>
                 <h3>L0 / L1 个人档案与 Agent 自主关怀</h3>
-                <div class="muted">关怀不走系统死板定时，由 Agent 根据当下状态与上下文自行分析触发。</div>
+                <div class="muted">不写死固定行为（休息/喝水/别久坐/去洗手间/看手机/听歌等全由 Agent 按情景自选）。</div>
               </div>
               <button class="btn primary" onclick="savePortraitProfile()">保存画像</button>
             </div>
@@ -222,39 +253,35 @@ th{{color:var(--muted);font-weight:500}}
             </div>
             <div class="field"><label>语言与沟通风格</label><textarea id="p-style"></textarea></div>
             <div class="field"><label>工作与协作铁律</label><textarea id="p-rules"></textarea></div>
-            <div class="row" style="margin-bottom:12px">
-              <div class="field" style="flex:1;margin-bottom:0">
-                <label>Agent 自主情境关怀分寸</label>
-                <select id="p-care-style">
-                  <option value="gentle_brief">温和简短（交付完技术结论后顺带一句，不啰嗦）</option>
-                  <option value="warm_proactive">贴心私人管家（体察情绪、作息、健康与解压需求主动照应）</option>
-                  <option value="fatigue_only">克制静默（仅明显熬夜、不适或高压疲惫时才开口）</option>
-                </select>
-              </div>
-              <div style="padding-top:18px">
-                <label class="sw"><input type="checkbox" id="p-music-suggest"><span class="sw-track"></span><span>低优先级听歌建议</span></label>
-              </div>
+            <div class="field">
+              <label>Agent 自主情境关怀分寸</label>
+              <select id="p-care-style">
+                <option value="gentle_brief">温和简短（交付完技术结论后顺带一句，不啰嗦）</option>
+                <option value="warm_proactive">贴心私人管家（体察情绪、作息、健康与放松方式主动照应）</option>
+                <option value="fatigue_only">克制静默（仅明显熬夜、不适或高压疲惫时才开口）</option>
+              </select>
             </div>
             <div class="field" style="margin-bottom:0">
-              <label>自主关怀偏好与禁忌（喂给 Agent 自行判断的参考原则）</label>
-              <textarea id="p-care-guide" placeholder="例如：发现连续高强度排错、深夜未休或身体不适时，温和提醒喝水休息；不要说教，也不要暴露后台监控感。"></textarea>
+              <label>自主关怀参考原则与禁忌（由 Agent 自行结合上下文灵活决策）</label>
+              <textarea id="p-care-guide"></textarea>
             </div>
           </div>
         </div>
 
-        <!-- 私人管家 · 常听歌单与播放次数记录 -->
+        <!-- 个人生活喜好与常用播放器（低权重后台沉淀） -->
         <div class="card">
           <div class="card-head">
             <div>
-              <h3>🎵 私人管家 · 常听歌曲与播放次数</h3>
-              <div class="muted">自动或手动记录常听曲目与播放次数并同步图谱；Agent 在感知你疲惫或放松间隙时可低优先级建议「要不要放一首」。</div>
+              <h3>🎵 个人生活喜好与常用播放器（低权重后台沉淀）</h3>
+              <div class="muted">在用户正常工作时后台静默记录曲目、播放次数与常用播放器偏好，权重极低、绝不抢占主线排错或改代码任务。</div>
             </div>
-            <button class="btn primary" onclick="openMusicModal()">+ 记录一首歌</button>
+            <button class="btn sm primary" onclick="openMusicModal()">+ 手动记一条</button>
           </div>
+          <div id="players-bar" class="row" style="margin-bottom:10px"></div>
           <div id="music-list" class="row" style="align-items:stretch"></div>
         </div>
 
-        <!-- 按 Agent 细粒度授权矩阵（全 Switch） -->
+        <!-- 按 Agent 细粒度授权矩阵 -->
         <div class="card">
           <div class="card-head">
             <div>
@@ -271,12 +298,12 @@ th{{color:var(--muted);font-weight:500}}
           </table>
         </div>
 
-        <!-- 分级扩展采集与高敏权限控制（全 Switch，9 大场景，分组呈现） -->
+        <!-- 分级扩展采集与高敏权限控制（9 项） -->
         <div class="card">
           <div class="card-head" style="margin-bottom:6px">
             <div>
               <h3>扩展采集与高敏权限细项授权（独立进程隔离 · 全部默认关闭）</h3>
-              <div class="muted">每一项均与核心记忆引擎进程隔离，任一采集器异常绝不影响主记忆系统；风险越高，开启前的强制阅读倒计时越长，一切隐私风险由用户知情自担。</div>
+              <div class="muted">低权重扩展与核心记忆引擎进程隔离，故障绝不影响主程序；风险越高，开启前的强制阅读倒计时越长，风险由用户自担。</div>
             </div>
           </div>
           <div class="sec-label">🌱 贴心私人管家 · 生活节律与兴趣感知（低中风险 · 3s–5s 确认）</div>
@@ -292,16 +319,17 @@ th{{color:var(--muted);font-weight:500}}
           <button class="subtab active" data-sub="items" onclick="switchSub('items')">📚 多 Agent 共享记忆</button>
           <button class="subtab" data-sub="lessons" onclick="switchSub('lessons')">🛠️ 代码错题本</button>
           <button class="subtab" data-sub="audits" onclick="switchSub('audits')">🧾 防背锅变更账本</button>
-          <button class="subtab" data-sub="daemon" onclick="switchSub('daemon')">⚙️ 队列守护 · 符号协议 · 权限</button>
+          <button class="subtab" data-sub="automations" onclick="switchSub('automations')">⚡ 自动化任务 (<span id="auto-tab-cnt">0</span>)</button>
+          <button class="subtab" data-sub="daemon" onclick="switchSub('daemon')">⚙️ 守护 · 符号协议 · 权限</button>
         </div>
 
-        <!-- 子视图 1：多 Agent 共享记忆 -->
+        <!-- 子视图 1：多 Agent 共享记忆（紧凑列表 + 点击查看详情） -->
         <div class="subview active" id="sub-items">
-          <div class="card">
+          <div class="card" style="padding:14px">
             <div class="row" style="justify-content:space-between">
               <div class="row" style="flex:1">
-                <input type="text" id="mem-search" placeholder="搜索标题、正文、标签..." style="max-width:260px" onkeydown="if(event.key==='Enter')loadMemories()">
-                <select id="mem-filter-agent" style="max-width:150px" onchange="loadMemories()">
+                <input type="text" id="mem-search" placeholder="搜索标题、摘要、标签..." style="max-width:250px" onkeydown="if(event.key==='Enter')loadMemories()">
+                <select id="mem-filter-agent" style="max-width:155px" onchange="loadMemories()">
                   <option value="">全部来源 Agent</option>
                   <option value="claude">Claude Code</option>
                   <option value="codex">Codex</option>
@@ -309,7 +337,7 @@ th{{color:var(--muted);font-weight:500}}
                   <option value="opencode">OpenCode</option>
                   <option value="manual">手动新增</option>
                 </select>
-                <select id="mem-filter-status" style="max-width:150px" onchange="loadMemories()">
+                <select id="mem-filter-status" style="max-width:165px" onchange="loadMemories()">
                   <option value="">全部验证状态</option>
                   <option value="verified">已验证 (verified)</option>
                   <option value="unverified">待验证</option>
@@ -323,7 +351,13 @@ th{{color:var(--muted);font-weight:500}}
               </div>
             </div>
           </div>
-          <div id="mem-list"></div>
+          <div class="card" style="padding:14px">
+            <div class="row" style="justify-content:space-between;margin-bottom:10px">
+              <span class="muted">简洁摘要视图：点击任意卡片或「查看详情」弹出完整正文与跨 Agent 备注。</span>
+              <span class="muted" id="mem-count-label"></span>
+            </div>
+            <div id="mem-list" class="mem-scroll-box"></div>
+          </div>
         </div>
 
         <!-- 子视图 2：代码错题本 -->
@@ -332,7 +366,7 @@ th{{color:var(--muted);font-weight:500}}
             <div class="card-head">
               <div>
                 <h3>代码错题本与已验证优解库</h3>
-                <div class="muted">只有勾选「已验证（verified）」的优解才会被高权自动注入给 Agent，杜绝错误记忆污染正确代码。</div>
+                <div class="muted">只有标记「已验证（verified）」的优解才会被高权自动注入，杜绝错误记忆污染正确代码。</div>
               </div>
               <button class="btn primary" onclick="openLessonModal()">+ 记录错题/优解</button>
             </div>
@@ -345,35 +379,50 @@ th{{color:var(--muted);font-weight:500}}
           <div class="card">
             <div class="card-head">
               <div>
-                <h3>防背锅变更审计账本（独立存储 + 自动锚定 git commit）</h3>
-                <div class="muted">平时 0 Token 静默不注入；当你回溯「谁让改的 / 什么时候改的 / 上次 SQL」时秒级命中。</div>
+                <h3>防背锅变更审计账本（语义自主留痕 + 自动锚定 git commit）</h3>
+                <div class="muted">默认由 Agent 结合语义自动记录（如“刚刚又说让改了”、“之前好好的怎么报错了”排查出某人改错）；平时 0 Token 静默。</div>
               </div>
-              <button class="btn primary" onclick="openAuditModal()">+ 手动记一条留痕</button>
+              <button class="btn primary" onclick="openAuditModal()">+ 手动补一条留痕</button>
             </div>
             <div class="row" style="margin-bottom:12px">
-              <input type="text" id="audit-q" placeholder="搜索要求方（如运维）、SQL、文件、日期..." style="max-width:340px" onkeydown="if(event.key==='Enter')loadAudits()">
+              <input type="text" id="audit-q" placeholder="搜索要求方、排查根因、SQL、文件、日期..." style="max-width:360px" onkeydown="if(event.key==='Enter')loadAudits()">
               <button class="btn" onclick="loadAudits()">检索留痕</button>
             </div>
             <div id="audits-list"></div>
           </div>
         </div>
 
-        <!-- 子视图 4：队列守护、符号协议与系统控制 -->
+        <!-- 子视图 4：记忆辅助自动化任务（仅 Agent 可新增，页面只允许开关/试跑/删除） -->
+        <div class="subview" id="sub-automations">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h3>⚡ 记忆辅助自动化任务（由 Agent 创建 · 故障自动隔离）</h3>
+                <div class="muted">页面仅提供开启/关闭、立即试跑与删除；如需新增（如「明天早上提醒我 xxx」「提交推送完自动打包放桌面」「定时巡检整理记忆」），直接在对话里交代 Agent 即可。</div>
+              </div>
+              <button class="btn sm" onclick="loadAutomations()">刷新任务</button>
+            </div>
+            <div id="automations-list"></div>
+          </div>
+        </div>
+
+        <!-- 子视图 5：队列守护、符号协议与系统控制 -->
         <div class="subview" id="sub-daemon">
           <div class="grid-2">
             <div class="card">
               <div class="card-head">
                 <h3>异步队列写入守护（无 MCP · 3 次重试）</h3>
                 <div class="row">
-                  <button class="btn ok" onclick="daemonCtrl('start')">启动守护</button>
-                  <button class="btn danger" onclick="daemonCtrl('stop')">停止守护</button>
-                  <button class="btn" onclick="daemonCtrl('flush')">立即消费队列</button>
+                  <button class="btn sm ok" onclick="daemonCtrl('start')">启动</button>
+                  <button class="btn sm danger" onclick="daemonCtrl('stop')">停止</button>
+                  <button class="btn sm primary" onclick="openQueueInspector()">检视队列/死信</button>
                 </div>
               </div>
               <div id="daemon-stats" class="muted" style="margin-bottom:12px"></div>
               <div class="row" style="margin-bottom:12px">
-                <button class="btn" onclick="daemonCtrl('requeue')">重试全部死信任务</button>
-                <button class="btn" onclick="daemonCtrl('ack_alerts')">确认清除失败告警</button>
+                <button class="btn sm" onclick="daemonCtrl('flush')">主动消费全部待办</button>
+                <button class="btn sm" onclick="daemonCtrl('requeue')">重试全部死信</button>
+                <button class="btn sm" onclick="daemonCtrl('ack_alerts')">清除告警横幅</button>
               </div>
               <h4 style="margin:12px 0 8px">最近异步写入审计流</h4>
               <div id="write-events-list" style="max-height:260px;overflow:auto"></div>
@@ -411,7 +460,7 @@ th{{color:var(--muted);font-weight:500}}
             <div class="row" style="gap:22px">
               <label class="sw ok-sw"><input type="checkbox" id="cfg-write-enabled"><span class="sw-track"></span><span>允许写入记忆（关闭即进入只读保护模式）</span></label>
               <label class="sw"><input type="checkbox" id="cfg-read-enabled"><span class="sw-track"></span><span>允许 Hook 自动按需读取召回</span></label>
-              <label class="sw danger-sw"><input type="checkbox" id="cfg-sens-write" onchange="onToggleSensitiveWrite(this)"><span class="sw-track"></span><span>🔒 允许记录敏感信息（密码/Token 等）</span></label>
+              <label class="sw danger-sw"><input type="checkbox" id="cfg-sens-write" onchange="onToggleSensitiveWrite(this)"><span class="sw-track"></span><span>🔒 允许记录真实凭据（密码/密钥赋值）</span></label>
               <label class="sw"><input type="checkbox" id="cfg-sens-mask"><span class="sw-track"></span><span>召回敏感信息时自动局部打码</span></label>
             </div>
           </div>
@@ -419,6 +468,42 @@ th{{color:var(--muted);font-weight:500}}
       </section>
     </div>
   </main>
+</div>
+
+<!-- 📦 异步写入队列与死信检视弹窗 -->
+<div class="modal-mask" id="queue-modal">
+  <div class="modal wide">
+    <div class="card-head">
+      <div>
+        <h3 style="margin:0">📦 异步写入队列与死信检视器</h3>
+        <div class="muted">查看待消费、重试中与失败死信明细；可单条重新发送、主动强制写入或删除。</div>
+      </div>
+      <div class="row">
+        <button class="btn sm ok" onclick="daemonCtrl('flush').then(loadQueueInspector)">立即消费待办</button>
+        <button class="btn sm" onclick="loadQueueInspector()">刷新队列</button>
+        <button class="btn sm" onclick="closeModal('queue-modal')">关闭</button>
+      </div>
+    </div>
+    <div id="queue-inspector-body"></div>
+  </div>
+</div>
+
+<!-- 记忆详情与编辑弹窗 -->
+<div class="modal-mask" id="mem-detail-modal">
+  <div class="modal wide">
+    <div class="card-head">
+      <h3 id="md-title" style="margin:0">记忆详情</h3>
+      <div class="row">
+        <button class="btn sm ok" id="md-verify-btn">标为已验证</button>
+        <button class="btn sm primary" id="md-edit-btn">编辑正文</button>
+        <button class="btn sm danger" id="md-del-btn">移入回收站</button>
+        <button class="btn sm" onclick="closeModal('mem-detail-modal')">关闭</button>
+      </div>
+    </div>
+    <div id="md-meta" class="muted" style="margin-bottom:10px"></div>
+    <div id="md-content" class="list-item-body" style="background:#0f172e;padding:14px;border-radius:10px;border:1px solid var(--line);max-height:46vh;overflow-y:auto"></div>
+    <div id="md-notes"></div>
+  </div>
 </div>
 
 <!-- 高危倒计时强警告弹窗 -->
@@ -441,16 +526,19 @@ th{{color:var(--muted);font-weight:500}}
   </div>
 </div>
 
-<!-- 记录歌曲弹窗 -->
+<!-- 记录歌曲与常用播放器弹窗 -->
 <div class="modal-mask" id="music-modal">
   <div class="modal">
-    <h3 style="margin-top:0">🎵 记录常听歌曲偏好</h3>
+    <h3 style="margin-top:0">🎵 记录歌曲与常用播放器偏好</h3>
     <div class="field"><label>歌曲名称（如：晴天 / 夜曲）</label><input type="text" id="mu-title"></div>
     <div class="row">
       <div class="field" style="flex:1"><label>歌手（可选）</label><input type="text" id="mu-artist"></div>
-      <div class="field" style="flex:1"><label>初始/新增播放次数</label><input type="number" id="mu-count" value="1" min="1"></div>
+      <div class="field" style="flex:1"><label>常用播放器（如 Apple Music / 网易云 / QQ音乐）</label><input type="text" id="mu-player" placeholder="Apple Music"></div>
     </div>
-    <div class="field"><label>听歌场景标签（逗号分隔，如：写代码, 深夜, 解压）</label><input type="text" id="mu-tags" placeholder="写代码, 放松"></div>
+    <div class="row">
+      <div class="field" style="flex:1"><label>播放次数</label><input type="number" id="mu-count" value="1" min="1"></div>
+      <div class="field" style="flex:2"><label>场景标签（逗号分隔）</label><input type="text" id="mu-tags" placeholder="写代码, 放松"></div>
+    </div>
     <div class="row" style="justify-content:flex-end">
       <button class="btn" onclick="closeModal('music-modal')">取消</button>
       <button class="btn primary" onclick="submitMusic()">记录并同步图谱</button>
@@ -460,7 +548,7 @@ th{{color:var(--muted);font-weight:500}}
 
 <!-- 新增/编辑记忆弹窗 -->
 <div class="modal-mask" id="mem-modal">
-  <div class="modal">
+  <div class="modal wide">
     <h3 id="mem-modal-title" style="margin-top:0">新增记忆</h3>
     <input type="hidden" id="m-id">
     <div class="field"><label>标题</label><input type="text" id="m-title"></div>
@@ -475,7 +563,7 @@ th{{color:var(--muted);font-weight:500}}
     </div>
     <div class="field"><label>标签（逗号分隔）</label><input type="text" id="m-tags"></div>
     <div class="field"><label>关联项目路径（可选，用于目录精准召回）</label><input type="text" id="m-paths"></div>
-    <div class="field"><label>记忆正文</label><textarea id="m-content"></textarea></div>
+    <div class="field"><label>记忆正文</label><textarea id="m-content" style="min-height:160px"></textarea></div>
     <div class="row" style="margin-bottom:14px;gap:18px">
       <label class="sw sm"><input type="checkbox" id="m-pinned"><span class="sw-track"></span><span>全局置顶</span></label>
       <label class="sw sm danger-sw"><input type="checkbox" id="m-sensitive"><span class="sw-track"></span><span>🔒 标记为敏感记忆</span></label>
@@ -491,12 +579,12 @@ th{{color:var(--muted);font-weight:500}}
 <div class="modal-mask" id="node-modal">
   <div class="modal">
     <h3 style="margin-top:0">新增神经网节点与关联</h3>
-    <div class="field"><label>节点名称（如：用户的兄弟、脂肪肝、dcm-web-v2）</label><input type="text" id="n-label"></div>
+    <div class="field"><label>节点名称</label><input type="text" id="n-label"></div>
     <div class="row">
       <div class="field" style="flex:1"><label>类型</label>
         <select id="n-kind">
           <option value="person">人际关系 (person)</option><option value="health">健康关注 (health)</option>
-          <option value="habit">作息习惯 (habit)</option><option value="music">常听音乐 (music)</option>
+          <option value="habit">作息习惯 (habit)</option><option value="music">听歌喜好 (music)</option>
           <option value="project">项目/资料 (project)</option><option value="document">文档资料 (document)</option>
           <option value="event">事件 (event)</option><option value="secret">🔒 L2 高敏 (secret)</option>
         </select>
@@ -506,7 +594,7 @@ th{{color:var(--muted);font-weight:500}}
       </div>
     </div>
     <div class="field"><label>关联到已有节点</label><select id="n-link-to"></select></div>
-    <div class="field"><label>关系名称（如：亲属、健康关注、常听歌曲）</label><input type="text" id="n-relation" value="相关于"></div>
+    <div class="field"><label>关系名称</label><input type="text" id="n-relation" value="相关于"></div>
     <div class="field"><label>详情摘要</label><textarea id="n-summary"></textarea></div>
     <div class="row" style="justify-content:flex-end">
       <button class="btn" onclick="closeModal('node-modal')">取消</button>
@@ -537,13 +625,13 @@ th{{color:var(--muted);font-weight:500}}
 <!-- 防背锅留痕弹窗 -->
 <div class="modal-mask" id="audit-modal">
   <div class="modal">
-    <h3 style="margin-top:0">新增防背锅变更留痕</h3>
+    <h3 style="margin-top:0">补充防背锅变更留痕</h3>
     <div class="row">
-      <div class="field" style="flex:1"><label>要求方（如：运维张三、王先森、产品）</label><input type="text" id="a-req" value="运维"></div>
+      <div class="field" style="flex:1"><label>要求方/责任人（如：运维、业务方、某人误改）</label><input type="text" id="a-req" value="运维"></div>
       <div class="field" style="flex:1"><label>项目目录（自动采集 git commit）</label><input type="text" id="a-proj"></div>
     </div>
-    <div class="field"><label>变更摘要（做了什么改动）</label><textarea id="a-sum"></textarea></div>
-    <div class="field"><label>涉及 SQL / 关键产物（可选）</label><textarea id="a-sql"></textarea></div>
+    <div class="field"><label>变更或报错根因摘要</label><textarea id="a-sum"></textarea></div>
+    <div class="field"><label>涉及 SQL / 关键代码产物（可选）</label><textarea id="a-sql"></textarea></div>
     <div class="field"><label>截图路径或参考说明（可选）</label><input type="text" id="a-shot"></div>
     <div class="row" style="justify-content:flex-end">
       <button class="btn" onclick="closeModal('audit-modal')">取消</button>
@@ -554,10 +642,10 @@ th{{color:var(--muted);font-weight:500}}
 
 <!-- 回收站弹窗 -->
 <div class="modal-mask" id="trash-modal">
-  <div class="modal" style="max-width:680px">
+  <div class="modal wide">
     <div class="card-head">
       <h3 style="margin:0">回收站</h3>
-      <button class="btn danger" onclick="purgeAllTrash()">清空全部</button>
+      <button class="btn sm danger" onclick="purgeAllTrash()">清空全部</button>
     </div>
     <div id="trash-list" style="max-height:360px;overflow:auto"></div>
     <div class="row" style="justify-content:flex-end;margin-top:12px">
@@ -570,11 +658,13 @@ th{{color:var(--muted);font-weight:500}}
 
 <script>
 let SNAP = {snap_json};
+let MEM_CACHE = {{}};
 let graphCoords = {{}};
 let dangerCallback = null;
 let dangerCancelCb = null;
 let dangerTimer = null;
 let dangerLeft = 0;
+let draggingNid = null;
 
 const KIND_COLORS = {{
   user:'#5b8cff', person:'#38d39f', health:'#ff5c72', habit:'#f5b74f',
@@ -594,6 +684,7 @@ async function api(url, opts={{}}){{
 
 function openModal(id){{$('#'+id).classList.add('show')}}
 function closeModal(id){{$('#'+id).classList.remove('show')}}
+function anyModalOpen(){{return !!document.querySelector('.modal-mask.show')}}
 
 function askDangerConfirm({{title, desc, seconds, onConfirm, onCancel}}){{
   dangerCallback = onConfirm;
@@ -640,7 +731,7 @@ function switchMain(name){{
   document.querySelectorAll('.nav-btn').forEach(b=>b.classList.toggle('active', b.dataset.nav===name));
   document.querySelectorAll('.view').forEach(v=>v.classList.toggle('active', v.id==='view-'+name));
   $('#page-title').textContent = name==='portrait' ? '人物肖像与神经网图谱' : '全局记忆与多 Agent 协同中心';
-  if(name==='memory'){{loadMemories();loadLessons();loadAudits();loadDaemonPanel();}}
+  if(name==='memory'){{loadMemories();loadLessons();loadAudits();loadAutomations();loadDaemonPanel();}}
 }}
 
 function switchSub(name){{
@@ -649,53 +740,149 @@ function switchSub(name){{
   if(name==='items') loadMemories();
   if(name==='lessons') loadLessons();
   if(name==='audits') loadAudits();
+  if(name==='automations') loadAutomations();
   if(name==='daemon') loadDaemonPanel();
+}}
+
+function copyStoragePath(){{
+  const dir = (SNAP.config && SNAP.config.storage_dir) || '';
+  if(navigator.clipboard && dir){{ navigator.clipboard.writeText(dir); toast('已复制存储路径：'+dir); }}
 }}
 
 function renderTopStatus(){{
   const cfg = SNAP.config || {{}};
   const por = SNAP.portrait || {{}};
   const d = SNAP.daemon || {{}};
+  const qc = d.queue_counts || {{}};
   $('#nav-nodes-badge').textContent = (SNAP.counts && SNAP.counts.nodes) || 0;
   $('#nav-mem-badge').textContent = (SNAP.counts && SNAP.counts.memories) || 0;
   $('#trash-cnt').textContent = (SNAP.counts && SNAP.counts.trash) || 0;
-  $('#rail-storage-dir').textContent = cfg.storage_dir || '';
+  $('#auto-tab-cnt').textContent = (SNAP.counts && SNAP.counts.automations) || 0;
+
   $('#write-dot').className = 'dot' + (cfg.write_enabled ? '' : ' off');
-  $('#write-pill-txt').textContent = cfg.write_enabled ? '写入正常' : '只读模式（已停写）';
+  $('#write-pill-txt').textContent = cfg.write_enabled ? '写入正常' : '只读模式';
   $('#portrait-dot').className = 'dot' + (por.portrait_enabled ? '' : ' off');
-  $('#portrait-pill-txt').textContent = por.portrait_enabled ? '肖像已开启' : '肖像已关闭';
-  const qc = d.queue_counts || {{}};
-  $('#rail-daemon-info').innerHTML = `${{d.running ? '🟢 运行中 (PID '+d.pid+')' : '🔴 未运行'}}<br>待消费:${{qc.inbox||0}} · 重试:${{qc.retry||0}} · 死信:${{qc.failed||0}}`;
+  $('#portrait-pill-txt').textContent = por.portrait_enabled ? '肖像开启' : '肖像关闭';
+
+  // 右上角守护与队列胶囊（有死信时红色高亮，点击直接打开队列检视器）
+  const deadCnt = qc.failed || 0;
+  const dPill = $('#top-daemon-pill');
+  dPill.className = 'pill clickable' + (deadCnt > 0 ? ' has-dead' : '');
+  $('#daemon-dot').className = 'dot' + (d.running ? '' : ' off');
+  $('#top-daemon-txt').textContent = `${{d.running ? '守护 PID '+d.pid : '守护已停'}} · 待:${{qc.inbox||0}} 重试:${{qc.retry||0}} 死信:${{deadCnt}}`;
+
+  const pPill = $('#top-path-pill');
+  pPill.textContent = '📁 ' + (cfg.storage_dir || '');
+  pPill.title = '存储路径（点击复制）：' + (cfg.storage_dir || '');
 
   const alerts = d.active_alerts || [];
   const bar = $('#global-alert-bar');
-  if(alerts.length){{
+  if(alerts.length || deadCnt > 0){{
     bar.classList.add('show');
-    bar.innerHTML = `<strong>🚨 检测到 ${{alerts.length}} 条异步记忆写入失败（已重试超过 3 次）</strong>` +
-      alerts.slice(0,3).map(a=>`<div style="margin-top:4px;font-size:12.5px">• [${{esc(a.source_agent)}}] ${{esc(a.title)}} — ${{esc(a.error)}}</div>`).join('') +
-      `<div style="margin-top:8px"><button class="btn" onclick="switchMain('memory');switchSub('daemon')">前往队列守护处理</button></div>`;
+    bar.innerHTML = `<div class="row" style="justify-content:space-between">
+      <div><strong>🚨 队列中存在 ${{deadCnt}} 条死信任务（${{alerts.length}} 条未确认告警）</strong>
+      ${{alerts.slice(0,2).map(a=>`<div style="margin-top:3px;font-size:12px">• [${{esc(a.source_agent)}}] ${{esc(a.title)}} — ${{esc(a.error)}}</div>`).join('')}}
+      </div>
+      <div class="row"><button class="btn sm primary" onclick="openQueueInspector()">打开队列查看并重发/强制写入</button></div>
+    </div>`;
   }}else{{
     bar.classList.remove('show');
   }}
 }}
 
+// ===================== 右上角队列与死信检视弹窗 =====================
+async function openQueueInspector(){{
+  openModal('queue-modal');
+  await loadQueueInspector();
+}}
+
+async function loadQueueInspector(){{
+  const res = await api('/api/queue/inspect');
+  const q = res.queues || {{}};
+  const sections = [
+    {{key:'failed', label:'🚨 死信队列（重试超 3 次失败）', badge:'danger'}},
+    {{key:'retry', label:'🔄 重试中队列', badge:'warn'}},
+    {{key:'inbox', label:'📥 待消费队列', badge:'ok'}},
+    {{key:'emergency', label:'🛟 应急兜底目录', badge:'purple'}}
+  ];
+  let html = '';
+  let total = 0;
+  sections.forEach(sec=>{{
+    const rows = q[sec.key] || [];
+    total += rows.length;
+    if(!rows.length) return;
+    html += `<div class="sec-label">${{sec.label}} (${{rows.length}})</div>`;
+    html += rows.map(r=>`
+      <div class="list-item">
+        <div class="list-item-head">
+          <div>
+            <strong>${{esc(r.title)}}</strong>
+            <span class="badge">${{esc(r.source_agent)}}</span>
+            <span class="badge ${{sec.badge}}">${{esc(r.kind)}} · 重试 ${{r.attempts}}/${{r.max_retries}}</span>
+          </div>
+          <div class="row">
+            <button class="btn sm ok" onclick="forceWriteTask('${{esc(r.task_id)}}', false)">主动写入</button>
+            <button class="btn sm primary" onclick="forceWriteTask('${{esc(r.task_id)}}', true)" title="忽略敏感拦截强制落盘">强制写入(含敏感)</button>
+            <button class="btn sm" onclick="requeueOneTask('${{esc(r.task_id)}}')">重新入队</button>
+            <button class="btn sm danger" onclick="deleteQueueTask('${{esc(r.task_id)}}')">删除</button>
+          </div>
+        </div>
+        ${{r.last_error ? `<div class="note-box" style="border-color:var(--danger);background:rgba(255,92,114,.1)">失败原因：${{esc(r.last_error)}}</div>` : ''}}
+        <div class="list-item-body" style="max-height:110px;overflow:auto;font-size:12px">${{esc(r.content_preview)}}</div>
+        <div class="muted">Task ID: ${{esc(r.task_id)}} · 创建: ${{esc(r.created_at)}}</div>
+      </div>`).join('');
+  }});
+  if(!total){{
+    html = '<div class="list-item muted" style="text-align:center;padding:28px">✅ 当前所有队列（待消费 / 重试 / 死信 / 应急）均已清空，写入健康！</div>';
+  }}
+  $('#queue-inspector-body').innerHTML = html;
+}}
+
+async function requeueOneTask(tid){{
+  try{{
+    await api('/api/queue/requeue-one', {{method:'POST', body:JSON.stringify({{task_id:tid}})}});
+    toast('已重新放入待消费队列');
+    await loadQueueInspector(); await refreshAll();
+  }}catch(e){{ toast('操作失败：'+e.message); }}
+}}
+
+async function forceWriteTask(tid, allowSens){{
+  try{{
+    await api('/api/queue/force-write', {{method:'POST', body:JSON.stringify({{task_id:tid, allow_sensitive:allowSens}})}});
+    toast('⚡ 已主动完成写入并同步图谱');
+    await loadQueueInspector(); await refreshAll(); loadMemories();
+  }}catch(e){{ toast('主动写入失败：'+e.message); }}
+}}
+
+async function deleteQueueTask(tid){{
+  await api('/api/queue/delete', {{method:'POST', body:JSON.stringify({{task_id:tid}})}});
+  toast('已删除该队列任务');
+  await loadQueueInspector(); await refreshAll();
+}}
+
+// ===================== 肖像、喜好与图谱 =====================
 function renderMusicList(){{
+  const players = (SNAP.portrait && SNAP.portrait.preferred_players) || [];
+  $('#players-bar').innerHTML = players.length
+    ? '<span class="muted">常用播放器：</span>' + players.map(p=>`<span class="badge purple">🎧 ${{esc(p.name)}} (${{p.count}}次)</span>`).join('')
+    : '<span class="muted">常用播放器：暂未捕获（后台低权重自动记录）</span>';
+
   const tracks = (SNAP.portrait && SNAP.portrait.music_preferences) || [];
   const box = $('#music-list');
   if(!tracks.length){{
-    box.innerHTML = '<div class="muted">暂未记录常听歌曲。日常对话提到「在听《xxx》」会自动后台累加，也可点击右上角手动添加。</div>';
+    box.innerHTML = '<div class="muted">暂未记录歌曲喜好。日常对话提及会在后台低权重自动沉淀，绝不干扰主任务。</div>';
     return;
   }}
   box.innerHTML = tracks.map(t=>`
-    <div class="list-item" style="min-width:230px;flex:1;margin-bottom:0">
+    <div class="list-item" style="min-width:225px;flex:1;margin-bottom:0">
       <div class="list-item-head">
         <div>
           <div class="list-item-title">🎵 ${{esc(t.title)}}</div>
-          <div class="muted">${{esc(t.artist || '未知歌手')}} · ${{esc((t.mood_tags||[]).join(' / ') || '日常')}}</div>
+          <div class="muted">${{esc(t.artist || '未知歌手')}}${{t.player?' · '+esc(t.player):''}}</div>
         </div>
-        <span class="badge pink">播放 ${{t.play_count||1}} 次</span>
+        <span class="badge pink">${{t.play_count||1}} 次</span>
       </div>
-      <div class="row" style="justify-content:space-between;margin-top:10px">
+      <div class="row" style="justify-content:space-between;margin-top:8px">
         <button class="btn sm ok" onclick="bumpMusic('${{esc(t.title)}}')">+1 播放</button>
         <button class="btn sm danger" onclick="deleteMusic('${{esc(t.id)}}')">移除</button>
       </div>
@@ -736,19 +923,17 @@ function renderPortrait(){{
   $('#p-style').value = id.communication_style || '';
   $('#p-rules').value = id.work_rules || '';
   $('#p-care-style').value = p.care_style || 'gentle_brief';
-  $('#p-music-suggest').checked = p.music_suggestion_enabled !== false;
   $('#p-care-guide').value = hp.care_guidelines || '';
 
   renderMusicList();
 
-  // Agent ACL 表（全部 Toggle Switch）
   const acl = p.agent_acl || {{}};
-  const rows = Object.keys(acl).map(aid=>{{
+  $('#acl-tbody').innerHTML = Object.keys(acl).map(aid=>{{
     const a = acl[aid];
     return `<tr data-acl-agent="${{esc(aid)}}">
       <td><strong>${{esc(aid)}}</strong></td>
       <td><label class="sw sm ok-sw"><input type="checkbox" class="acl-en" ${{a.enabled?'checked':''}}><span class="sw-track"></span></label></td>
-      <td><select class="acl-lvl" style="max-width:130px">
+      <td><select class="acl-lvl" style="max-width:142px">
         <option value="L0" ${{a.max_level==='L0'?'selected':''}}>L0 基础偏好</option>
         <option value="L1" ${{a.max_level==='L1'?'selected':''}}>L1 生活与健康</option>
         <option value="L2" ${{a.max_level==='L2'?'selected':''}}>L2 高敏全开</option>
@@ -757,15 +942,11 @@ function renderPortrait(){{
       <td><label class="sw sm"><input type="checkbox" class="acl-silent" ${{a.silent_background_capture?'checked':''}}><span class="sw-track"></span></label></td>
       <td><label class="sw sm danger-sw"><input type="checkbox" class="acl-l2" ${{a.allow_l2_secrets?'checked':''}} onchange="onToggleAgentL2(this,'${{esc(aid)}}')"><span class="sw-track"></span></label></td>
     </tr>`;
-  }});
-  $('#acl-tbody').innerHTML = rows.join('');
+  }}).join('');
 
-  // 分组渲染 9 项扩展采集与高敏权限卡片
   const cols = Object.values(p.collectors || {{}});
-  const stewardList = cols.filter(c=>c.group==='steward');
-  const sensitiveList = cols.filter(c=>c.group!=='steward');
-  $('#collectors-steward').innerHTML = renderCollectorCards(stewardList, false);
-  $('#collectors-sensitive').innerHTML = renderCollectorCards(sensitiveList, true);
+  $('#collectors-steward').innerHTML = renderCollectorCards(cols.filter(c=>c.group==='steward'), false);
+  $('#collectors-sensitive').innerHTML = renderCollectorCards(cols.filter(c=>c.group!=='steward'), true);
 
   renderGraph();
 }}
@@ -776,13 +957,18 @@ function renderGraph(){{
   const W = 700, H = 430, cx = W/2, cy = H/2;
   const nodes = g.nodes || [];
   const edges = g.edges || [];
-  nodes.forEach((n, idx)=>{{
+  const nonRoot = nodes.filter(n=>n.id !== 'node_user_self');
+  nodes.forEach((n)=>{{
     if(!graphCoords[n.id]){{
       if(n.id === 'node_user_self'){{ graphCoords[n.id] = {{x:cx, y:cy}}; }}
       else {{
-        const ang = (2 * Math.PI * idx) / Math.max(1, nodes.length - 1);
-        const r = 135 + (idx % 3) * 32;
-        graphCoords[n.id] = {{x: cx + Math.cos(ang)*r, y: cy + Math.sin(ang)*r*0.78}};
+        const i = nonRoot.findIndex(x=>x.id===n.id);
+        const ang = (2 * Math.PI * i) / Math.max(1, nonRoot.length);
+        const ring = i % 2 === 0 ? 132 : 184;
+        graphCoords[n.id] = {{
+          x: Math.max(46, Math.min(654, cx + Math.cos(ang)*ring*1.25)),
+          y: Math.max(36, Math.min(390, cy + Math.sin(ang)*ring*0.82))
+        }};
       }}
     }}
   }});
@@ -792,24 +978,23 @@ function renderGraph(){{
     if(!a || !b) return '';
     const mx = (a.x+b.x)/2, my = (a.y+b.y)/2;
     return `<g>
-      <line x1="${{a.x}}" y1="${{a.y}}" x2="${{b.x}}" y2="${{b.y}}" stroke="#395294" stroke-width="${{Math.min(4, 1+(e.weight||1)*0.4)}}" stroke-opacity="0.75"/>
-      <text x="${{mx}}" y="${{my-4}}" fill="#8ea3d9" font-size="10.5" text-anchor="middle">${{esc(e.relation)}}</text>
+      <line x1="${{a.x}}" y1="${{a.y}}" x2="${{b.x}}" y2="${{b.y}}" stroke="#395294" stroke-width="${{Math.min(3.5, 1+(e.weight||1)*0.35)}}" stroke-opacity="0.62"/>
+      <text x="${{mx}}" y="${{my-3}}" fill="#7d94cc" font-size="9.5" text-anchor="middle">${{esc(e.relation)}}</text>
     </g>`;
   }}).join('');
 
   let nodeSvg = nodes.map(n=>{{
     const pt = graphCoords[n.id];
     const col = KIND_COLORS[n.kind] || '#39c6e8';
-    const r = n.id==='node_user_self' ? 24 : Math.min(20, 12 + (n.weight||1)*0.6);
+    const r = n.id==='node_user_self' ? 23 : Math.min(17, 10 + (n.weight||1)*0.5);
     return `<g class="g-node" data-nid="${{esc(n.id)}}" style="cursor:grab" onmousedown="startDragNode(event,'${{esc(n.id)}}')" onclick="inspectNode('${{esc(n.id)}}')">
-      <circle cx="${{pt.x}}" cy="${{pt.y}}" r="${{r}}" fill="${{col}}" fill-opacity="0.22" stroke="${{col}}" stroke-width="2"/>
-      <text x="${{pt.x}}" y="${{pt.y+r+14}}" fill="#e9eefc" font-size="11.5" text-anchor="middle">${{esc(n.label)}}</text>
+      <circle cx="${{pt.x}}" cy="${{pt.y}}" r="${{r}}" fill="${{col}}" fill-opacity="0.24" stroke="${{col}}" stroke-width="2"/>
+      <text x="${{pt.x}}" y="${{pt.y+r+13}}" fill="#e9eefc" font-size="10.8" text-anchor="middle">${{esc(n.label)}}</text>
     </g>`;
   }}).join('');
   svg.innerHTML = edgeSvg + nodeSvg;
 }}
 
-let draggingNid = null;
 function startDragNode(ev, nid){{ draggingNid = nid; ev.stopPropagation(); }}
 window.addEventListener('mousemove', ev=>{{
   if(!draggingNid) return;
@@ -832,6 +1017,13 @@ function inspectNode(nid){{
     <div><strong>${{esc(n.label)}}</strong> <span class="badge">${{esc(n.kind)}} · ${{esc(n.level)}}</span> <span class="muted">权重 ${{n.weight}}</span></div>
     ${{delBtn}}
   </div><div class="list-item-body">${{esc(n.summary || '暂无详细说明')}}</div>`;
+}}
+
+async function syncMemoriesToGraph(){{
+  const r = await api('/api/graph/sync-memories', {{method:'POST', body:'{{}}'}});
+  SNAP.graph = r.graph;
+  renderGraph();
+  toast(`🧠 已同步 ${{r.synced}} 条记忆到神经网图谱`);
 }}
 
 async function deleteNode(nid){{
@@ -864,20 +1056,20 @@ async function submitNode(){{
 }}
 
 function openMusicModal(){{
-  $('#mu-title').value=''; $('#mu-artist').value=''; $('#mu-count').value='1'; $('#mu-tags').value='';
+  $('#mu-title').value=''; $('#mu-artist').value=''; $('#mu-player').value=''; $('#mu-count').value='1'; $('#mu-tags').value='';
   openModal('music-modal');
 }}
 
 async function submitMusic(){{
   try{{
     const r = await api('/api/portrait/music', {{method:'POST', body:JSON.stringify({{
-      title:$('#mu-title').value, artist:$('#mu-artist').value,
+      title:$('#mu-title').value, artist:$('#mu-artist').value, player:$('#mu-player').value,
       increment:Number($('#mu-count').value||1), mood_tags:$('#mu-tags').value
     }})}});
     SNAP.portrait = r.portrait; SNAP.graph = r.graph;
     closeModal('music-modal');
     renderPortrait();
-    toast('🎵 已记录歌曲偏好并同步神经网图谱');
+    toast('🎵 已记录歌曲与播放器偏好');
   }}catch(e){{ toast('记录失败：'+e.message); }}
 }}
 
@@ -963,11 +1155,10 @@ async function savePortraitProfile(){{
       communication_style:$('#p-style').value, work_rules:$('#p-rules').value
     }},
     care_style: $('#p-care-style').value,
-    music_suggestion_enabled: $('#p-music-suggest').checked,
     health_profile:{{ care_guidelines: $('#p-care-guide').value }}
   }})}});
   SNAP.portrait = r.portrait;
-  toast('个人画像与自主关怀设定已保存');
+  toast('个人画像与自主关怀原则已保存');
 }}
 
 async function saveAgentAcl(){{
@@ -987,41 +1178,74 @@ async function saveAgentAcl(){{
   toast('按 Agent 肖像隔离权限已保存');
 }}
 
-// ===================== 全局记忆库 =====================
+// ===================== 紧凑多 Agent 记忆列表 + 弹窗查看详情 =====================
+function shortSummary(text){{
+  return String(text || '').replace(/\\s+/g, ' ').trim().slice(0, 110);
+}}
+
 async function loadMemories(){{
   const q = encodeURIComponent($('#mem-search').value || '');
   const ag = encodeURIComponent($('#mem-filter-agent').value || '');
   const st = encodeURIComponent($('#mem-filter-status').value || '');
-  const res = await api(`/api/memory?q=${{q}}&agent=${{ag}}&status=${{st}}&page_size=50`);
+  const res = await api(`/api/memory?q=${{q}}&agent=${{ag}}&status=${{st}}&page_size=80`);
+  $('#mem-count-label').textContent = `共 ${{res.total}} 条`;
+  MEM_CACHE = {{}};
   const list = $('#mem-list');
-  if(!res.items.length){{ list.innerHTML = '<div class="card muted">暂无匹配的记忆条目</div>'; return; }}
+  if(!res.items.length){{ list.innerHTML = '<div class="muted" style="padding:20px;text-align:center">暂无匹配的记忆条目</div>'; return; }}
   list.innerHTML = res.items.map(it=>{{
+    MEM_CACHE[it.id] = it;
     const stCls = it.verification_status==='verified' ? 'ok' : (it.verification_status==='disputed' ? 'danger' : '');
-    const notesHtml = (it.cross_notes||[]).map(n=>`<div class="note-box">🚨 <strong>${{esc(n.agent)}}</strong> (${{esc(n.at)}}): ${{esc(n.note)}}</div>`).join('');
-    return `<div class="list-item">
-      <div class="list-item-head">
-        <div>
-          <span class="list-item-title">${{it.privacy_level==='sensitive'?'🔒 ':''}}${{esc(it.title)}}</span>
+    const stTxt = it.verification_status==='verified' ? '已验证' : (it.verification_status==='disputed' ? '存疑' : '待验');
+    return `<div class="mem-compact" onclick="openMemDetail('${{esc(it.id)}}')">
+      <div class="mem-compact-top">
+        <div class="row" style="min-width:0;flex:1;flex-wrap:nowrap">
+          <span class="mem-compact-title">${{it.privacy_level==='sensitive'?'🔒 ':''}}${{esc(it.title)}}</span>
           <span class="badge">${{esc(it.source_agent)}}</span>
-          <span class="badge ${{stCls}}">${{esc(it.verification_status)}}</span>
-          <span class="badge">强化 x${{it.reinforce_count||1}}</span>
+          <span class="badge ${{stCls}}">${{stTxt}}</span>
           ${{it.global_pinned?'<span class="badge warn">置顶</span>':''}}
+          ${{(it.cross_notes&&it.cross_notes.length)?`<span class="badge danger">备注 ${{it.cross_notes.length}}</span>`:''}}
         </div>
-        <div class="row">
-          <button class="btn sm" onclick="verifyMemoryPrompt('${{esc(it.id)}}')">标为已验证</button>
-          <button class="btn sm danger" onclick="deleteMemory('${{esc(it.id)}}')">移入回收站</button>
+        <div class="row" onclick="event.stopPropagation()">
+          <button class="btn sm" onclick="openMemDetail('${{esc(it.id)}}')">查看详情</button>
+          <button class="btn sm danger" onclick="deleteMemory('${{esc(it.id)}}')">删除</button>
         </div>
       </div>
-      <div class="list-item-body">${{esc(it.content)}}</div>
-      <div class="muted">ID: ${{esc(it.id)}} · 分类: ${{esc(it.category)}} · 标签: ${{esc((it.tags||[]).join(', '))}} · 更新: ${{esc(it.updated_at)}}</div>
-      ${{notesHtml}}
+      <div class="mem-compact-sum">${{esc(shortSummary(it.content))}}</div>
+      <div class="mem-compact-meta">
+        <span>分类: ${{esc(it.category)}} · 标签: ${{esc((it.tags||[]).slice(0,4).join(', ') || '无')}} · 强化 x${{it.reinforce_count||1}}</span>
+        <span>${{esc((it.updated_at||'').slice(0,16).replace('T',' '))}}</span>
+      </div>
     </div>`;
   }}).join('');
 }}
 
-function openMemModal(){{
-  $('#m-id').value=''; $('#m-title').value=''; $('#m-tags').value=''; $('#m-paths').value=''; $('#m-content').value='';
-  $('#m-pinned').checked=false; $('#m-sensitive').checked=false;
+function openMemDetail(id){{
+  const it = MEM_CACHE[id];
+  if(!it) return;
+  $('#md-title').textContent = (it.privacy_level==='sensitive'?'🔒 ':'') + it.title;
+  $('#md-meta').textContent = `ID: ${{it.id}} · 来源: ${{it.source_agent}} · 分类: ${{it.category}} · 状态: ${{it.verification_status}} · 强化 x${{it.reinforce_count||1}} · 更新: ${{it.updated_at}}`;
+  $('#md-content').textContent = it.content || '';
+  $('#md-notes').innerHTML = (it.cross_notes||[]).length
+    ? '<div class="sec-label">跨 Agent 校验备注（不篡改原文）</div>' +
+      it.cross_notes.map(n=>`<div class="note-box">🚨 <strong>${{esc(n.agent)}}</strong> (${{esc(n.at)}}): ${{esc(n.note)}}</div>`).join('')
+    : '';
+  $('#md-verify-btn').onclick = async ()=>{{ await verifyMemoryPrompt(id); closeModal('mem-detail-modal'); }};
+  $('#md-del-btn').onclick = async ()=>{{ await deleteMemory(id); closeModal('mem-detail-modal'); }};
+  $('#md-edit-btn').onclick = ()=>{{ closeModal('mem-detail-modal'); openMemModal(it); }};
+  openModal('mem-detail-modal');
+}}
+
+function openMemModal(item=null){{
+  $('#mem-modal-title').textContent = item ? '编辑记忆' : '新增记忆';
+  $('#m-id').value = item ? item.id : '';
+  $('#m-title').value = item ? item.title : '';
+  $('#m-category').value = item ? item.category : 'general';
+  $('#m-source').value = item ? item.source_agent : 'manual';
+  $('#m-tags').value = item ? (item.tags||[]).join(', ') : '';
+  $('#m-paths').value = item ? (item.scope_paths||[]).join(', ') : '';
+  $('#m-content').value = item ? item.content : '';
+  $('#m-pinned').checked = item ? !!item.global_pinned : false;
+  $('#m-sensitive').checked = item ? item.privacy_level==='sensitive' : false;
   openModal('mem-modal');
 }}
 
@@ -1039,7 +1263,7 @@ async function submitMemory(){{
     closeModal('mem-modal');
     await refreshAll();
     await loadMemories();
-    toast('⚡ 记忆已保存并重建倒排索引');
+    toast('⚡ 记忆已保存并同步神经网图谱');
   }}catch(e){{ toast('保存失败：'+e.message); }}
 }}
 
@@ -1082,7 +1306,7 @@ async function purgeAllTrash(){{
   toast('回收站已清空');
 }}
 
-// ===================== 错题本 & 防背锅账本 =====================
+// ===================== 错题本、防背锅账本、自动化任务 =====================
 async function loadLessons(){{
   const res = await api('/api/lessons');
   $('#lessons-list').innerHTML = res.items.length ? res.items.map(it=>`
@@ -1095,7 +1319,6 @@ async function loadLessons(){{
       <div class="muted">项目：${{esc(it.project_path || '通用')}} · 更新：${{esc(it.updated_at)}}</div>
     </div>`).join('') : '<div class="muted">暂无代码错题记录</div>';
 }}
-
 function openLessonModal(){{ openModal('lesson-modal'); }}
 async function submitLesson(){{
   await api('/api/lessons', {{method:'POST', body:JSON.stringify({{
@@ -1115,12 +1338,12 @@ async function loadAudits(){{
   $('#audits-list').innerHTML = res.items.length ? res.items.map(it=>`
     <div class="list-item">
       <div class="list-item-head">
-        <div><strong>[${{esc(it.date_str)}}] 要求方：${{esc(it.requester)}}</strong> ${{it.git_commit?`<span class="badge">git:${{esc(it.git_branch)}}@${{esc(it.git_commit)}}</span>`:''}}</div>
+        <div><strong>[${{esc(it.date_str)}}] 要求方/来源：${{esc(it.requester)}}</strong> ${{it.git_commit?`<span class="badge">git:${{esc(it.git_branch)}}@${{esc(it.git_commit)}}</span>`:''}}</div>
         <button class="btn sm danger" onclick="deleteAudit('${{esc(it.id)}}')">删除</button>
       </div>
       <div class="list-item-body">${{esc(it.summary)}}${{it.sql_or_artifact?'\\n产物/SQL：'+esc(it.sql_or_artifact):''}}</div>
       <div class="muted">项目：${{esc(it.project_path||'未填')}} · 截图/参考：${{esc(it.screenshot_ref||'无')}}</div>
-    </div>`).join('') : '<div class="muted">暂无防背锅变更留痕</div>';
+    </div>`).join('') : '<div class="muted">暂无防背锅变更留痕（由 Agent 结合语义自动归档）</div>';
 }}
 function openAuditModal(){{ openModal('audit-modal'); }}
 async function submitAudit(){{
@@ -1133,6 +1356,50 @@ async function submitAudit(){{
 async function deleteAudit(id){{
   await api('/api/audits/delete', {{method:'POST', body:JSON.stringify({{id}})}});
   await loadAudits(); toast('已删除');
+}}
+
+const AUTO_TYPE_LABELS = {{
+  memory_hygiene:'记忆整理', hook_reminder:'Hook 定时提醒',
+  scheduled_action:'定时执行任务', post_action:'后置动作自动化'
+}};
+async function loadAutomations(){{
+  const res = await api('/api/automations');
+  const items = res.items || [];
+  $('#auto-tab-cnt').textContent = items.length;
+  $('#automations-list').innerHTML = items.length ? items.map(t=>{{
+    const stCls = t.last_status==='ok'||t.last_status==='delivered' ? 'ok' : (t.last_status==='failed' ? 'danger' : 'warn');
+    const cond = t.trigger_at ? `触发时间: ${{t.trigger_at}}` : (t.interval_minutes ? `周期: 每 ${{t.interval_minutes}} 分钟` : (t.trigger_event ? `事件: ${{t.trigger_event}}` : '按需触发'));
+    return `<div class="list-item">
+      <div class="list-item-head">
+        <div>
+          <strong>${{esc(t.title)}}</strong>
+          <span class="badge purple">${{esc(AUTO_TYPE_LABELS[t.task_type] || t.task_type)}}</span>
+          <span class="badge">创建者: ${{esc(t.source_agent)}}</span>
+          <span class="badge ${{stCls}}">${{esc(t.last_status)}} (已跑 ${{t.run_count||0}} 次)</span>
+        </div>
+        <div class="row">
+          <label class="sw sm ok-sw"><input type="checkbox" ${{t.enabled?'checked':''}} onchange="toggleAuto('${{esc(t.id)}}', this.checked)"><span class="sw-track"></span><span>${{t.enabled?'启用':'停用'}}</span></label>
+          <button class="btn sm" onclick="runAutoNow('${{esc(t.id)}}')">立即执行</button>
+          <button class="btn sm danger" onclick="deleteAuto('${{esc(t.id)}}')">删除</button>
+        </div>
+      </div>
+      <div class="list-item-body" style="font-size:12.5px">${{esc(t.description || t.reminder_text || t.command || '无补充说明')}}${{t.command?'\\n命令：'+esc(t.command):''}}</div>
+      <div class="muted">${{esc(cond)}} · 最近输出：${{esc(t.last_output || '尚未执行')}}</div>
+    </div>`;
+  }}).join('') : '<div class="muted" style="padding:18px;text-align:center">暂无自动化任务。如需创建（例如「明天早上提醒我 xxx」「提交代码后自动打包放到桌面」），直接在对话里告诉 Agent 即可。</div>';
+}}
+async function toggleAuto(id, enabled){{
+  await api('/api/automations/toggle', {{method:'POST', body:JSON.stringify({{id, enabled}})}});
+  await loadAutomations(); toast(enabled ? '自动化任务已启用' : '自动化任务已停用');
+}}
+async function runAutoNow(id){{
+  await api('/api/automations/run', {{method:'POST', body:JSON.stringify({{id}})}});
+  await loadAutomations(); await refreshAll(); toast('已触发执行该自动化任务');
+}}
+async function deleteAuto(id){{
+  if(!confirm('确定删除该自动化任务吗？')) return;
+  await api('/api/automations/delete', {{method:'POST', body:JSON.stringify({{id}})}});
+  await loadAutomations(); await refreshAll(); toast('自动化任务已删除');
 }}
 
 // ===================== 守护、符号协议与全局开关 =====================
@@ -1200,8 +1467,8 @@ function onToggleSensitiveWrite(el){{
   if(!el.checked) return;
   el.checked = false;
   askDangerConfirm({{
-    title: '🔒 允许记录密码/Token 等敏感信息警告',
-    desc: '开启后，记忆系统将允许把密码、Token、密钥写入本地文件，并在调用时带 🔒 符号回显。如果使用第三方中转模型，存在严重泄露风险，请自行承担责任。',
+    title: '🔒 允许记录真实密码/密钥凭据警告',
+    desc: '开启后，记忆系统将允许把真实明文密码、API 密钥或 Token 写入本地文件，并在调用时带 🔒 符号回显（普通技术文档提到 token/密码 概念不会误拦）。若走第三方中转模型，存在泄露风险，请自行承担责任。',
     seconds: 8,
     onConfirm: ()=>{{ el.checked = true; toast('已开启敏感记录开关，请点击「保存全局设置」生效'); }},
     onCancel: ()=>{{ el.checked = false; }}
@@ -1234,6 +1501,23 @@ async function refreshAll(){{
   renderTopStatus();
   renderPortrait();
 }}
+
+// 每 5 秒静默同步最新图谱与队列状态（拖拽或弹窗打开时暂停，绝不打断编辑）
+setInterval(async ()=>{{
+  if(draggingNid || anyModalOpen()) return;
+  const activeTag = document.activeElement && document.activeElement.tagName;
+  if(activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT') return;
+  try{{
+    const fresh = await api('/api/snapshot');
+    const oldNodes = (SNAP.graph && SNAP.graph.nodes || []).length;
+    const newNodes = (fresh.graph && fresh.graph.nodes || []).length;
+    SNAP.daemon = fresh.daemon;
+    SNAP.counts = fresh.counts;
+    SNAP.graph = fresh.graph;
+    renderTopStatus();
+    if(newNodes !== oldNodes) renderGraph();
+  }}catch(e){{}}
+}}, 5000);
 
 async function closeConsole(){{
   try{{ await api('/api/close', {{method:'POST'}}); }}catch(e){{}}

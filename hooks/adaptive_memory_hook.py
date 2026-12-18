@@ -23,6 +23,7 @@ for p in (str(SKILL_ROOT), str(SCRIPTS_DIR)):
         sys.path.insert(0, p)
 
 from scripts import (  # noqa: E402
+    automation_store,
     code_audit_store,
     memory_engine,
     memory_queue_daemon,
@@ -37,7 +38,8 @@ EXPLICIT_REMEMBER_RE = re.compile(
     r"(?:请?帮我记住|记住一下|记住[:：]?|别忘了[:：]?|以后都(?:要|按|用)|记录一下[:：]?|写进记忆[:：]?)\s*(.+)"
 )
 AUDIT_SAVE_HINT_RE = re.compile(
-    r"(运维(?:让|要求|通知|说)|产品(?:让|要求|说)|领导(?:让|要求)|客户(?:让|要求)).{0,80}(?:改|修|调整|更新|执行|SQL|脚本|配置)",
+    r"(?:(?:运维|产品|领导|客户|对方|刚刚|又说)(?:让|要求|通知|说)?).{0,50}(?:改|修|调整|更新|执行|SQL|脚本|配置)|"
+    r"(?:之前还好好的.{0,30}(?:报错|挂了|不行|异常))",
     re.IGNORECASE,
 )
 
@@ -177,12 +179,27 @@ def _format_alerts_block(base_dir: Path | None = None) -> str:
     cfg = memory_engine.load_config(base_dir)
     warn_sym = symbol_protocol.resolve_symbol("anomaly", cfg.get("symbol_protocol"))
     lines = [
-        f"{warn_sym} [记忆写入失败告警 · 超过 3 次重试] 请简短告知用户以下记忆未写入成功（勿自行停下主任务去修记忆系统）："
+        f"{warn_sym} [记忆写入失败告警 · 超过 3 次重试] 请简短告知用户以下记忆未写入成功（勿自行停下主任务；用户需要时可调 `memory_cli.py daemon inspect / force-write` 主动重发）："
     ]
     for a in alerts[:3]:
         lines.append(
-            f"- [{a.get('source_agent', '?')}] {a.get('title', '')} | 原因: {a.get('error', '')[:100]} | 死信文件: {a.get('dead_letter_path', '')}"
+            f"- [{a.get('source_agent', '?')}] {a.get('title', '')} | 原因: {a.get('error', '')[:100]} | task_id: {a.get('task_id', '')}"
         )
+    return "\n".join(lines)
+
+
+def _format_due_automations_block(base_dir: Path | None = None) -> str:
+    try:
+        items = automation_store.pop_due_hook_reminders(base_dir)
+    except Exception:
+        return ""
+    if not items:
+        return ""
+    lines = ["⏰ [自动化提醒 / 后置任务回执] 请第一时间简短转告用户或按需跟进："]
+    for t in items[:4]:
+        st = "执行失败需协助修复" if t.get("last_status") == "failed" else "到点提醒"
+        body = t.get("reminder_text") or t.get("last_output") or t.get("description") or t.get("title")
+        lines.append(f"- [{st}] {t.get('title', '')}: {str(body)[:180]}")
     return "\n".join(lines)
 
 
@@ -346,6 +363,9 @@ def process_payload(
         alerts_txt = _format_alerts_block(base_dir)
         if alerts_txt:
             parts.append(alerts_txt)
+        auto_txt = _format_due_automations_block(base_dir)
+        if auto_txt:
+            parts.append(auto_txt)
 
         if cfg.get("read_enabled", True):
             por = neural_portrait.build_agent_portrait_context(effective_agent, base_dir=base_dir)
@@ -360,7 +380,8 @@ def process_payload(
                         f"[神经网记忆系统已挂载 · {effective_agent} · {write_mode}]",
                         f"- 符号协议: 主动写{syms['explicit_write']['symbol']} 被动{syms['passive_add']['symbol']} 更新{syms['update']['symbol']} 加强{syms['reinforce']['symbol']} 敏感{syms['sensitive']['symbol']} 异常{syms['anomaly']['symbol']} 批量{syms['batch']['symbol']}",
                         "- 交叉验证铁律: 遇记忆冲突先信本 Agent，失败再试他人记忆；发现他人错误绝不改原文，通过异步队列追加纠错备注。",
-                        "- 无阻塞写回: 切勿在写代码/排查中途停下来写错题本；任务彻底完成后，若需归档重要经验/错题/变更留痕，可在回复末尾附 `<!-- ADAPTIVE_MEMORY_COMMIT {\"kind\":\"code_lesson|memory_upsert|memory_cross_verify|audit_record\",\"payload\":{...}} -->` 由 Stop 钩子毫秒级异步入队。",
+                        "- 语义防背锅留痕: 不必死等关键词——只要语义上察觉「刚刚又说让改」「外部要求改配置/SQL」或「之前好好的改完报错并查出是某处/某人改错」，任务完成后主动写入 `audit_record` 留痕。",
+                        "- 辅助自动化与无阻塞写回: 切勿在写代码/排查中途停下来写错题本；任务彻底完成后，可在回复末尾附 `<!-- ADAPTIVE_MEMORY_COMMIT {\"kind\":\"memory_upsert|memory_cross_verify|code_lesson|audit_record|automation_upsert|music_play\",\"payload\":{...}} -->` 毫秒级异步入队（如明天提醒/后置打包自动化均用 `automation_upsert`）。",
                     ]
                 )
             )
@@ -375,6 +396,9 @@ def process_payload(
     alerts_txt = _format_alerts_block(base_dir)
     if alerts_txt:
         parts.append(alerts_txt)
+    auto_txt = _format_due_automations_block(base_dir)
+    if auto_txt:
+        parts.append(auto_txt)
 
     # 1. 多 Agent 共享记忆极简召回
     mem_res = memory_engine.recall_for_agent(effective_agent, prompt, cwd=cwd, base_dir=base_dir)

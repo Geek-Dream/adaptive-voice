@@ -17,6 +17,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from hooks import adaptive_memory_hook  # noqa: E402
 from scripts import (  # noqa: E402
+    automation_store,
     code_audit_store,
     memory_engine,
     memory_installer,
@@ -203,8 +204,10 @@ class PortraitGraphAndDualLedgerTests(unittest.TestCase):
             for s in sigs:
                 neural_portrait.ingest_portrait_signal(s, base_dir=root)
 
-            # 再记录一次播放次数，验证累加
-            trk = neural_portrait.record_music_play("晴天", artist="周杰伦", mood_tags=["深夜", "放松"], base_dir=root)
+            # 再记录一次播放次数并带播放器偏好，验证累加
+            trk = neural_portrait.record_music_play(
+                "晴天", artist="周杰伦", player="Apple Music", mood_tags=["深夜", "放松"], base_dir=root
+            )
             self.assertEqual(trk["play_count"], 2)
 
             # 验证 9 项高敏与管家采集扩展默认全关且倒计时递增
@@ -213,14 +216,14 @@ class PortraitGraphAndDualLedgerTests(unittest.TestCase):
             self.assertEqual(por["collectors"]["financial_identity"]["countdown_sec"], 12)
             self.assertTrue(all(not c["enabled"] for c in por["collectors"].values()))
 
-            # 任意时段由 Agent 自主情境判断（不再写死固定小时段），且附带低优先级歌单建议
+            # 任意时段由 Agent 自主情境判断（不再写死固定动作），且带常用播放器与常听低优先级参考
             any_dt = datetime(2026, 12, 18, 17, 10, tzinfo=timezone.utc)
             ctx_claude = neural_portrait.build_agent_portrait_context("claude", query="兄弟合同", now=any_dt, base_dir=root)
             self.assertTrue(ctx_claude["allowed"])
             self.assertIn("自主判断", ctx_claude["care_hint"])
             self.assertIn("脂肪肝", ctx_claude["care_hint"])
+            self.assertIn("Apple Music", ctx_claude["compact_text"])
             self.assertIn("《晴天》", ctx_claude["compact_text"])
-            self.assertIn("低优先级", ctx_claude["compact_text"])
 
             # Kimi 默认未授权，被拦截
             ctx_kimi = neural_portrait.build_agent_portrait_context("kimi", query="兄弟合同", now=any_dt, base_dir=root)
@@ -273,6 +276,66 @@ class PortraitGraphAndDualLedgerTests(unittest.TestCase):
             self.assertTrue(back_aud["triggered"])
             self.assertIn("运维张三", back_aud["compact_text"])
 
+    def test_sensitive_detection_precision_queue_inspector_and_automations(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp) / "mem"
+            memory_engine.ensure_store(root)
+
+            # 1. 普通技术文档提到 token/密码 概念绝不误杀；真实凭据赋值才拦截
+            self.assertFalse(memory_engine.detect_sensitive("浏览器持久缓存只存 token/主题/tagsView，不是数据缓存"))
+            self.assertTrue(memory_engine.detect_sensitive("生产库密码: Admin@2026!"))
+            self.assertTrue(memory_engine.detect_sensitive("openai key sk-AbCdEf1234567890XYZ"))
+
+            # 2. 真实敏感记忆默认未开开关时重试 3 次进死信，随后可通过检视与主动强制写入成功落盘
+            enq = memory_queue_daemon.enqueue_write(
+                "memory_upsert",
+                {"title": "测试凭据", "content": "password=SuperSecret999"},
+                source_agent="codex",
+                base_dir=root,
+            )
+            tid = enq["task_id"]
+            for _ in range(3):
+                memory_queue_daemon.process_queue_once(root)
+            inspected = memory_queue_daemon.inspect_queues(root)
+            self.assertEqual(len(inspected["failed"]), 1)
+            self.assertEqual(inspected["failed"][0]["task_id"], tid)
+
+            fw = memory_queue_daemon.force_consume_task(tid, allow_sensitive=True, base_dir=root)
+            self.assertTrue(fw["ok"])
+            self.assertEqual(len(memory_queue_daemon.inspect_queues(root)["failed"]), 0)
+
+            # 3. 自动化任务：禁止 web_ui 创建，仅允许 Agent 创建，且到点在 Hook 里弹出提醒
+            with self.assertRaises(PermissionError):
+                automation_store.create_automation_by_agent({"title": "非法创建"}, source_agent="web_ui", base_dir=root)
+
+            at = automation_store.create_automation_by_agent(
+                {
+                    "title": "明早提醒打包",
+                    "task_type": "hook_reminder",
+                    "trigger_at": "2020-01-01T08:00:00+08:00",
+                    "reminder_text": "提醒王先森把 da-server.jar 打包放到桌面",
+                },
+                source_agent="codex",
+                base_dir=root,
+            )
+            hook_out = adaptive_memory_hook.process_payload(
+                json.dumps({"hook_event_name": "SessionStart"}),
+                target="claude",
+                base_dir=root,
+                auto_start_daemon=False,
+            )
+            self.assertIn("提醒王先森把 da-server.jar 打包放到桌面", hook_out)
+
+            # 开关与删除
+            toggled = automation_store.toggle_automation(at["id"], False, base_dir=root)
+            self.assertFalse(toggled["enabled"])
+            self.assertTrue(automation_store.delete_automation(at["id"], base_dir=root))
+
+            # 4. 全部记忆一键同步到神经网图谱
+            memory_engine.upsert_item({"title": "dcm-web-v2 前端打包", "category": "project", "content": "yarn pack:war"}, base_dir=root)
+            sync_res = neural_portrait.sync_all_memories_to_graph(base_dir=root)
+            self.assertGreaterEqual(sync_res["synced"], 1)
+
 
 class WebServerAndInstallerTests(unittest.TestCase):
     def test_web_server_api_end_to_end(self) -> None:
@@ -289,7 +352,11 @@ class WebServerAndInstallerTests(unittest.TestCase):
                 self.assertIn("neural-svg", html)
                 self.assertIn("sw-track", html)
                 self.assertIn("collectors-sensitive", html)
+                self.assertIn("queue-modal", html)
+                self.assertIn("mem-detail-modal", html)
+                self.assertIn("sub-automations", html)
                 self.assertNotIn("深夜关怀开始", html)
+                self.assertNotIn("低优先级听歌建议", html)
 
                 # 新增常听歌曲 API 校验
                 m_req = urllib.request.Request(

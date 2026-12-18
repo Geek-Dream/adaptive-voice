@@ -12,6 +12,7 @@ from urllib.parse import parse_qs, urlparse
 
 try:
     from scripts import (
+        automation_store,
         code_audit_store,
         memory_engine,
         memory_queue_daemon,
@@ -20,6 +21,7 @@ try:
         symbol_protocol,
     )
 except ImportError:
+    import automation_store  # type: ignore[no-redef]
     import code_audit_store  # type: ignore[no-redef]
     import memory_engine  # type: ignore[no-redef]
     import memory_queue_daemon  # type: ignore[no-redef]
@@ -43,11 +45,13 @@ def build_snapshot(base_dir: Path | None = None) -> dict[str, Any]:
         "graph": graph,
         "daemon": daemon,
         "agents": agents,
+        "automations": automation_store.load_automations(root),
         "counts": {
             "memories": len(memory_engine.load_items(root)),
             "trash": len(memory_engine.load_trash(root)),
             "lessons": len(code_audit_store.list_code_lessons(limit=500, base_dir=root)),
             "audits": len(code_audit_store.list_audit_records(limit=500, base_dir=root)),
+            "automations": len(automation_store.load_automations(root)),
             "nodes": len(graph.get("nodes") or []),
             "edges": len(graph.get("edges") or []),
             "alerts": len(daemon.get("active_alerts") or []),
@@ -142,9 +146,17 @@ def create_server(
                     self._send({
                         "daemon": memory_queue_daemon.daemon_status(root),
                         "dead_letters": memory_queue_daemon.list_dead_letters(root),
+                        "queues": memory_queue_daemon.inspect_queues(root),
                         "config": memory_engine.load_config(root),
                         "symbols": symbol_protocol.resolve_all_symbols(memory_engine.load_config(root).get("symbol_protocol")),
                     })
+                elif parsed.path == "/api/queue/inspect":
+                    self._send({
+                        "daemon": memory_queue_daemon.daemon_status(root),
+                        "queues": memory_queue_daemon.inspect_queues(root),
+                    })
+                elif parsed.path == "/api/automations":
+                    self._send({"items": automation_store.load_automations(root)})
                 else:
                     self._send({"error": f"未知路径：{parsed.path}"}, status=404)
             except Exception as exc:
@@ -156,6 +168,10 @@ def create_server(
                 data = self._body()
                 if parsed.path == "/api/memory":
                     item = memory_engine.upsert_item(data, base_dir=root)
+                    try:
+                        neural_portrait.sync_memory_item_to_graph(item, base_dir=root)
+                    except Exception:
+                        pass
                     self._send({"ok": True, "item": item})
                 elif parsed.path == "/api/memory/patch":
                     item = memory_engine.patch_item(str(data.get("id") or ""), data, base_dir=root)
@@ -197,6 +213,7 @@ def create_server(
                     track = neural_portrait.record_music_play(
                         str(data.get("title") or ""),
                         artist=str(data.get("artist") or ""),
+                        player=str(data.get("player") or ""),
                         mood_tags=data.get("mood_tags"),
                         increment=int(data.get("increment") or 1),
                         base_dir=root,
@@ -207,6 +224,9 @@ def create_server(
                         "portrait": neural_portrait.load_portrait(root),
                         "graph": neural_portrait.load_graph(root),
                     })
+                elif parsed.path == "/api/graph/sync-memories":
+                    res = neural_portrait.sync_all_memories_to_graph(base_dir=root)
+                    self._send(res)
                 elif parsed.path == "/api/portrait/music/delete":
                     ok = neural_portrait.delete_music_track(str(data.get("id") or ""), base_dir=root)
                     self._send({"ok": ok, "portrait": neural_portrait.load_portrait(root)})
@@ -276,6 +296,44 @@ def create_server(
                     else:
                         res = memory_queue_daemon.daemon_status(root)
                     self._send({"ok": True, **res})
+                elif parsed.path == "/api/queue/requeue-one":
+                    res = memory_queue_daemon.requeue_task(
+                        str(data.get("task_id") or ""),
+                        allow_sensitive=bool(data.get("allow_sensitive", False)),
+                        base_dir=root,
+                    )
+                    res["queues"] = memory_queue_daemon.inspect_queues(root)
+                    res["daemon"] = memory_queue_daemon.daemon_status(root)
+                    self._send(res)
+                elif parsed.path == "/api/queue/force-write":
+                    res = memory_queue_daemon.force_consume_task(
+                        str(data.get("task_id") or ""),
+                        allow_sensitive=bool(data.get("allow_sensitive", False)),
+                        base_dir=root,
+                    )
+                    res["queues"] = memory_queue_daemon.inspect_queues(root)
+                    res["daemon"] = memory_queue_daemon.daemon_status(root)
+                    self._send(res)
+                elif parsed.path == "/api/queue/delete":
+                    ok = memory_queue_daemon.delete_queue_task(str(data.get("task_id") or ""), base_dir=root)
+                    self._send({
+                        "ok": ok,
+                        "queues": memory_queue_daemon.inspect_queues(root),
+                        "daemon": memory_queue_daemon.daemon_status(root),
+                    })
+                elif parsed.path == "/api/automations/toggle":
+                    task = automation_store.toggle_automation(
+                        str(data.get("id") or ""),
+                        bool(data.get("enabled", True)),
+                        base_dir=root,
+                    )
+                    self._send({"ok": True, "item": task, "items": automation_store.load_automations(root)})
+                elif parsed.path == "/api/automations/run":
+                    task = automation_store.run_task_now(str(data.get("id") or ""), base_dir=root)
+                    self._send({"ok": True, "item": task, "items": automation_store.load_automations(root)})
+                elif parsed.path == "/api/automations/delete":
+                    ok = automation_store.delete_automation(str(data.get("id") or ""), base_dir=root)
+                    self._send({"ok": ok, "items": automation_store.load_automations(root)})
                 elif parsed.path == "/api/agent/toggle":
                     res = memory_engine.toggle_agent_memory(
                         str(data.get("agent_id") or ""),

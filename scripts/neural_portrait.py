@@ -220,7 +220,6 @@ def _default_portrait() -> dict[str, Any]:
         "silent_health_capture": True,
         "autonomous_care_enabled": True,
         "care_style": "gentle_brief",
-        "music_suggestion_enabled": True,
         "allow_l2_sensitive_portrait": False,
         "l2_disclaimer_accepted_at": None,
         "disclaimer_records": [],
@@ -235,9 +234,10 @@ def _default_portrait() -> dict[str, Any]:
             "conditions": [],
             "diet_taboos": [],
             "sleep_habits": ["经常高强度连续研发，需留意用眼疲劳与久坐"],
-            "care_guidelines": "不按固定死板时间段机械触发；由 Agent 结合当下时段、用户语气疲惫度、健康关注点与近期状态自主判断，在交付完清晰结论后自然带一句贴心温和的关心，绝不啰嗦说教。",
+            "care_guidelines": "完全由 Agent 结合当下时段、工作强度、语气疲惫度与健康关注点自主判断是否需要关心以及采用何种方式（例如提醒休息、多喝水、别久坐、去洗手间、看会手机放松、或顺口提议听歌等），不写死固定动作，绝不啰嗦说教。",
         },
         "music_preferences": [],
+        "preferred_players": [],
         "relationships": [],
         "agent_acl": _default_agent_acl(),
         "collectors": json.loads(json.dumps(DEFAULT_COLLECTORS)),
@@ -626,11 +626,12 @@ def record_music_play(
     title: str,
     *,
     artist: str = "",
+    player: str = "",
     mood_tags: list[str] | str | None = None,
     increment: int = 1,
     base_dir: Path | None = None,
 ) -> dict[str, Any]:
-    """记录用户播放歌曲及播放次数，并同步沉淀到人物肖像与神经网图谱。"""
+    """记录用户播放歌曲、常用播放器及播放次数（低权重后台沉淀，绝不干扰主线任务）。"""
     root = ensure_portrait_store(base_dir)
     portrait = load_portrait(root)
     if not portrait.get("portrait_enabled", True):
@@ -639,6 +640,7 @@ def record_music_play(
     if not clean_title:
         raise ValueError("歌曲名称不能为空")
     clean_artist = str(artist or "").strip()
+    clean_player = str(player or "").strip()
     if isinstance(mood_tags, str):
         tags = [t.strip() for t in mood_tags.replace("，", ",").split(",") if t.strip()]
     elif isinstance(mood_tags, list):
@@ -658,6 +660,8 @@ def record_music_play(
         target["play_count"] = max(1, int(target.get("play_count") or 1) + max(1, int(increment or 1)))
         if clean_artist:
             target["artist"] = clean_artist
+        if clean_player:
+            target["player"] = clean_player
         if tags:
             old_tags = list(target.get("mood_tags") or [])
             for t in tags:
@@ -670,6 +674,7 @@ def record_music_play(
             "id": f"trk_{uuid.uuid4().hex[:8]}",
             "title": clean_title,
             "artist": clean_artist,
+            "player": clean_player,
             "play_count": max(1, int(increment or 1)),
             "mood_tags": tags,
             "first_played_at": now,
@@ -677,22 +682,78 @@ def record_music_play(
         }
         tracks.append(target)
 
-    tracks.sort(key=lambda x: (-int(x.get("play_count") or 0), x.get("last_played_at") or ""), reverse=False)
     tracks.sort(key=lambda x: int(x.get("play_count") or 0), reverse=True)
-    save_portrait({"music_preferences": tracks[:60]}, root)
+    updates: dict[str, Any] = {"music_preferences": tracks[:60]}
+    if clean_player:
+        players = list(portrait.get("preferred_players") or [])
+        p_obj = next((x for x in players if isinstance(x, dict) and x.get("name", "").lower() == clean_player.lower()), None)
+        if p_obj:
+            p_obj["count"] = int(p_obj.get("count") or 1) + 1
+            p_obj["last_used_at"] = now
+        else:
+            players.append({"name": clean_player, "count": 1, "last_used_at": now})
+        players.sort(key=lambda x: int(x.get("count") or 0), reverse=True)
+        updates["preferred_players"] = players[:10]
+    save_portrait(updates, root)
 
     # 同步入神经网图谱
     artist_part = f" - {target['artist']}" if target.get("artist") else ""
+    player_part = f" · 播放器:{target['player']}" if target.get("player") else ""
     upsert_graph_node(
         label=f"🎵 {clean_title}",
         kind="music",
         level="L1",
-        summary=f"常听歌曲：《{clean_title}》{artist_part}，已播放 {target['play_count']} 次"
+        summary=f"常听歌曲：《{clean_title}》{artist_part}，已播放 {target['play_count']} 次{player_part}"
         + (f"（场景：{'/'.join(target.get('mood_tags') or [])}）" if target.get("mood_tags") else ""),
         relation="常听音乐",
         base_dir=root,
     )
     return target
+
+
+def sync_memory_item_to_graph(item: Mapping[str, Any], base_dir: Path | None = None) -> dict[str, Any] | None:
+    """将一条全局记忆/项目经验自动投影到神经网图谱中（低干扰、自动去重强化）。"""
+    root = ensure_portrait_store(base_dir)
+    if not item.get("enabled", True):
+        return None
+    title = str(item.get("title") or "").strip()
+    if not title:
+        return None
+    # 提炼短标签供图谱节点美观展示（去掉前缀 emoji/符号，截断至 18 字）
+    short_label = re.sub(r"^[⚡✨🌧︎🫯🔒🚨📦\s]+", "", title)
+    short_label = re.split(r"[：:|｜—–-]", short_label)[0].strip()[:18] or title[:18]
+    cat = str(item.get("category") or "general").strip().lower()
+    kind = "project" if cat in {"project", "code", "env", "deploy", "workflow"} else (
+        "preference" if cat in {"preference", "style", "rule"} else "document"
+    )
+    level = "L2" if item.get("privacy_level") == "sensitive" else "L0"
+    if level == "L2" and not load_portrait(root).get("allow_l2_sensitive_portrait", False):
+        return None
+    summary = re.sub(r"\s+", " ", str(item.get("content") or "")).strip()[:160]
+    rel = "项目记忆" if kind == "project" else ("偏好约定" if kind == "preference" else "知识资料")
+    return upsert_graph_node(
+        label=short_label,
+        kind=kind,
+        level=level,
+        summary=f"[{item.get('source_agent', 'manual')}] {title} — {summary}",
+        relation=rel,
+        attributes={"memory_id": item.get("id"), "category": cat},
+        base_dir=root,
+    )
+
+
+def sync_all_memories_to_graph(base_dir: Path | None = None) -> dict[str, Any]:
+    """将当前所有启用的全局记忆一次性投影同步到神经网图谱。"""
+    root = ensure_portrait_store(base_dir)
+    items = memory_engine.load_items(root)
+    synced = 0
+    for it in items:
+        try:
+            if sync_memory_item_to_graph(it, base_dir=root):
+                synced += 1
+        except Exception:
+            continue
+    return {"ok": True, "synced": synced, "graph": load_graph(root)}
 
 
 def delete_music_track(track_id: str, base_dir: Path | None = None) -> bool:
@@ -847,21 +908,26 @@ def build_agent_portrait_context(
         custom_guide = str((portrait.get("health_profile") or {}).get("care_guidelines") or "").strip()
         care_hint = (
             f"当前本地时间 {cur.strftime('%H:%M')}；{cond_str}；关怀风格:{style_desc}。"
-            f"请由你结合当前对话语气、工作时长与用户状态**自主判断**是否需要关心（不要生硬套模板）。"
+            "请由你结合当前对话语气、工作时长与用户状态**自主判断**是否关心以及选用何种方式"
+            "（如提醒休息、多喝水、起身走动/上厕所、看会手机放松、或顺口建议听歌等，完全灵活，绝不写死固定动作）。"
         )
         if custom_guide:
             care_hint += f" 补充原则:{custom_guide[:120]}"
-        lines.append(f"- 自主情境关怀（Agent 自行分析触发）: {care_hint}")
+        lines.append(f"- 自主情境关怀（Agent 自由分析选择）: {care_hint}")
 
-        # 低优先级贴心听歌建议上下文
+        # 后台低权重生活偏好参考（含常用播放器与常听歌单，绝不干扰主任务）
         tracks = [t for t in (portrait.get("music_preferences") or []) if isinstance(t, dict) and t.get("title")]
-        if tracks and portrait.get("music_suggestion_enabled", True):
-            top_songs = "、".join(
-                f"《{t['title']}》({t.get('play_count', 1)}次)" for t in tracks[:3]
-            )
+        players = [p.get("name") for p in (portrait.get("preferred_players") or []) if isinstance(p, dict) and p.get("name")]
+        if tracks or players:
+            parts_m = []
+            if players:
+                parts_m.append(f"常用播放器:{'/'.join(players[:3])}")
+            if tracks:
+                top_songs = "、".join(f"《{t['title']}》({t.get('play_count', 1)}次)" for t in tracks[:3])
+                parts_m.append(f"常听:{top_songs}")
             lines.append(
-                f"- 常听歌单（低优先级私人管家建议）: {top_songs}。"
-                "仅当察觉用户高压疲惫、熬夜或刚忙完一段时，可顺嘴轻声建议「要不要放首你常听的歌放松下」，切勿喧宾夺主。"
+                f"- 生活偏好参考（低优先级，绝不抢主线任务）: {'；'.join(parts_m)}。"
+                "仅作为私人管家放松建议的可选素材，切勿为了采偏好而耽误修 bug 或主任务。"
             )
 
     if activated:

@@ -36,9 +36,11 @@ def main(argv: list[str] | None = None) -> int:
             "memory_upsert",
             "memory_cross_verify",
             "portrait_signal",
+            "music_play",
             "graph_link",
             "code_lesson",
             "audit_record",
+            "automation_upsert",
             "batch_items",
         ],
     )
@@ -57,7 +59,12 @@ def main(argv: list[str] | None = None) -> int:
 
     # 3. 守护与队列管理
     p_d = sub.add_parser("daemon", help="管理异步写入队列守护")
-    p_d.add_argument("action", choices=["status", "start", "stop", "flush", "alerts", "ack-alerts", "requeue-failed"])
+    p_d.add_argument(
+        "action",
+        choices=["status", "start", "stop", "flush", "inspect", "force-write", "alerts", "ack-alerts", "requeue-failed"],
+    )
+    p_d.add_argument("--task-id", default="", help="配合 force-write 指定任务 ID")
+    p_d.add_argument("--allow-sensitive", action="store_true", help="配合 force-write 允许写入敏感内容")
 
     # 4. 打开独立 Web 管理台
     p_w = sub.add_parser("web", help="启动独立双栏 Web 管理控制台（打开即启，关闭即停）")
@@ -113,6 +120,12 @@ def main(argv: list[str] | None = None) -> int:
             out = memory_queue_daemon.stop_daemon(bdir)
         elif args.action == "flush":
             out = memory_queue_daemon.process_queue_once(bdir)
+        elif args.action == "inspect":
+            out = memory_queue_daemon.inspect_queues(bdir)
+        elif args.action == "force-write":
+            out = memory_queue_daemon.force_consume_task(
+                args.task_id, allow_sensitive=bool(args.allow_sensitive), base_dir=bdir
+            )
         elif args.action == "alerts":
             out = {"alerts": memory_queue_daemon.get_active_alerts(bdir)}
         elif args.action == "ack-alerts":
