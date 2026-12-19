@@ -26,6 +26,7 @@ from scripts import (  # noqa: E402
 HOOK_MARKER = "adaptive_memory_hook.py"
 LEGACY_HOOK_MARKERS = ("adaptive_memory_hook.py", "scripts/memory_hook.py")
 HOOK_SUPPORTED_TARGETS = ("claude", "codex", "antigravity")
+ANTIGRAVITY_PLUGIN_KEY = "adaptive-memory"
 MANIFEST_FILENAME = "memory_plugin_manifest.json"
 
 
@@ -119,17 +120,38 @@ def register_host_hooks(
     home: Path | None = None,
     base_dir: Path | None = None,
 ) -> dict[str, Any]:
-    """非破坏式向指定宿主注册 adaptive_memory_hook.py（绝不影响用户原有其他 Hook）。"""
+    """非破坏式向指定宿主注册 adaptive_memory_hook.py（严格匹配各宿主官方格式，绝不影响第三方 Hook）。"""
     cfg_path = _host_hook_config_path(target, home=home)
     data = _read_json_obj(cfg_path)
+
+    if target == "antigravity":
+        ev_list = events if events is not None else ("SessionStart", "PreInvocation", "Stop")
+        # Antigravity 官方格式：顶层按插件 key 分组（{"adaptive-memory": {"SessionStart": [{"type":"command",...}]}}）
+        # 同时顺手清理误写在顶层 "hooks" 里的旧条目
+        if isinstance(data.get("hooks"), dict):
+            old_h = data["hooks"]
+            for ev in ("SessionStart", "UserPromptSubmit", "PreInvocation", "Stop"):
+                if ev in old_h:
+                    cleaned = _strip_our_hooks_from_list(old_h[ev])
+                    if cleaned:
+                        old_h[ev] = cleaned
+                    else:
+                        old_h.pop(ev, None)
+            if not old_h:
+                data.pop("hooks", None)
+        plugin_block: dict[str, Any] = {}
+        for ev in ev_list:
+            cmd = _format_hook_cmd(target, ev, base_dir=base_dir)
+            plugin_block[ev] = [{"type": "command", "command": cmd, "timeout": 8}]
+        data[ANTIGRAVITY_PLUGIN_KEY] = plugin_block
+        memory_engine._atomic_write_json(cfg_path, data)
+        return {"target": target, "config_path": str(cfg_path), "events": list(ev_list)}
+
     hooks = data.get("hooks")
     if not isinstance(hooks, dict):
         hooks = {}
 
-    if target == "antigravity":
-        ev_list = events if events is not None else ("SessionStart", "PreInvocation", "Stop")
-    else:
-        ev_list = events if events is not None else ("SessionStart", "UserPromptSubmit", "Stop")
+    ev_list = events if events is not None else ("SessionStart", "UserPromptSubmit", "Stop")
 
     # 先清理我们自己的旧条目，避免重复
     for ev in ("SessionStart", "UserPromptSubmit", "PreInvocation", "Stop"):
@@ -142,11 +164,7 @@ def register_host_hooks(
 
     for ev in ev_list:
         cmd = _format_hook_cmd(target, ev, base_dir=base_dir)
-        entry: dict[str, Any]
-        if target == "antigravity":
-            entry = {"command": cmd, "timeout": 8}
-        else:
-            entry = {"hooks": [{"type": "command", "command": cmd, "timeout": 8}]}
+        entry: dict[str, Any] = {"hooks": [{"type": "command", "command": cmd, "timeout": 8}]}
         existing = hooks.get(ev) if isinstance(hooks.get(ev), list) else []
         existing.append(entry)
         hooks[ev] = existing
@@ -167,12 +185,40 @@ def unregister_host_hooks(
     if not cfg_path.is_file():
         return {"target": target, "config_path": str(cfg_path), "removed": False}
     data = _read_json_obj(cfg_path)
+    target_events = events_only or ("SessionStart", "UserPromptSubmit", "PreInvocation", "Stop")
+    changed = False
+
+    if target == "antigravity":
+        pblock = data.get(ANTIGRAVITY_PLUGIN_KEY)
+        if isinstance(pblock, dict):
+            for ev in target_events:
+                if ev in pblock:
+                    pblock.pop(ev, None)
+                    changed = True
+            if not pblock:
+                data.pop(ANTIGRAVITY_PLUGIN_KEY, None)
+        # 顺手清理可能残留的顶层 hooks 节点
+        if isinstance(data.get("hooks"), dict):
+            for ev in target_events:
+                if ev in data["hooks"]:
+                    before = json.dumps(data["hooks"][ev], ensure_ascii=False)
+                    cleaned = _strip_our_hooks_from_list(data["hooks"][ev])
+                    if before != json.dumps(cleaned, ensure_ascii=False):
+                        changed = True
+                        if cleaned:
+                            data["hooks"][ev] = cleaned
+                        else:
+                            data["hooks"].pop(ev, None)
+            if not data["hooks"]:
+                data.pop("hooks", None)
+        if changed:
+            memory_engine._atomic_write_json(cfg_path, data)
+        return {"target": target, "config_path": str(cfg_path), "removed": changed}
+
     hooks = data.get("hooks")
     if not isinstance(hooks, dict):
         return {"target": target, "config_path": str(cfg_path), "removed": False}
 
-    target_events = events_only or ("SessionStart", "UserPromptSubmit", "PreInvocation", "Stop")
-    changed = False
     for ev in target_events:
         if ev in hooks:
             before = json.dumps(hooks[ev], ensure_ascii=False)
@@ -459,12 +505,20 @@ def diagnose_host_hooks(
             "dry_run_detail": str(exc),
         }
 
-    hooks = raw.get("hooks")
-    if hooks is None:
-        hooks = {}
-    elif not isinstance(hooks, dict):
-        issues.append("hooks 字段格式异常（非对象），需要修复")
-        hooks = {}
+    if target == "antigravity":
+        hooks = raw.get(ANTIGRAVITY_PLUGIN_KEY)
+        if hooks is None:
+            hooks = {}
+        elif not isinstance(hooks, dict):
+            issues.append(f"{ANTIGRAVITY_PLUGIN_KEY} 节点格式异常（非对象），需要修复")
+            hooks = {}
+    else:
+        hooks = raw.get("hooks")
+        if hooks is None:
+            hooks = {}
+        elif not isinstance(hooks, dict):
+            issues.append("hooks 字段格式异常（非对象），需要修复")
+            hooks = {}
 
     registered: list[str] = []
     duplicates: list[str] = []
