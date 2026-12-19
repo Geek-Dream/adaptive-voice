@@ -1171,7 +1171,7 @@ def protocol_block(agent_id: str = "general", base_dir: Path | None = None) -> s
             RULE_START,
             f"## 个人神经网记忆与肖像协议（{AGENT_LABELS.get(agent_id, agent_id)} · 零 MCP 纯文件）",
             f"- 专属兜底记忆视图：`{view_file}`（常规检索已由 Hook 极简自动注入，缺失时可查阅）",
-            f"- 写入状态符号：主动写 `{syms['explicit_write']['symbol']}` · 被动新增 `{syms['passive_add']['symbol']}` · 更新 `{syms['update']['symbol']}` · 加强 `{syms['reinforce']['symbol']}` · 敏感 `{syms['sensitive']['symbol']}` · 异常/冲突 `{syms['anomaly']['symbol']}` · 批量 `{syms['batch']['symbol']}`",
+            f"- 全系统括号标记协议（凡 adaptive-voice 触发的必要动作统一用 `符号[动作]` 区分普通表情）：`{syms['explicit_write']['symbol']}[写入记忆]` · `{syms['passive_add']['symbol']}[被动新增]` · `{syms['update']['symbol']}[更新记忆]` · `{syms['reinforce']['symbol']}[加强记忆]` · `{syms['sensitive']['symbol']}[敏感记忆]` · `{syms['anomaly']['symbol']}[异常/冲突]` · `{syms['batch']['symbol']}[批量记忆]` · `🧠[召回记忆]` · `🕸️[更新肖像拓扑]` · `🌿[情境关怀]` · `🛠️[代码错题]` · `🧾[防背锅留痕]` · `⏰[自动化任务]` · `🎙️[切换风格]`",
             "- 多 Agent 共享铁律：先信本 Agent 记忆，失败再试其他 Agent 记忆；若发现他人记忆错误，**绝不覆盖对方原文**，通过异步队列追加纠错备注并更新自身已验证记忆。",
             "- 异步不阻塞原则：切勿在写代码/执行任务中途停下来写错题本；任务彻底完成后，通过 `Stop` Hook 自动或极简异步入队落盘（`python3 \"" + str(cli_script) + "\" enqueue ...`）。",
             RULE_END,

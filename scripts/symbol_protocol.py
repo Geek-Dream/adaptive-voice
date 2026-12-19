@@ -49,6 +49,17 @@ EVENT_LABELS: dict[str, str] = {
     "batch": "批量记忆",
 }
 
+# 整个 adaptive-voice 系统所有必要动作的统一括号区分格式（符号[动作]），避免与普通聊天表情混淆
+SYSTEM_ACTION_BADGES: dict[str, str] = {
+    "memory_recall": "🧠[召回记忆]",
+    "portrait_topology": "🕸️[更新肖像拓扑]",
+    "autonomous_care": "🌿[情境关怀]",
+    "code_lesson": "🛠️[代码错题]",
+    "audit_record": "🧾[防背锅留痕]",
+    "automation": "⏰[自动化任务]",
+    "voice_style": "🎙️[切换风格]",
+}
+
 VALID_MODES = ("default", "partial_fallback", "bracket_all")
 
 
