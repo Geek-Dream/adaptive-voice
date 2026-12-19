@@ -40,13 +40,13 @@ BRACKET_FALLBACK_MAP: dict[str, str] = {
 }
 
 EVENT_LABELS: dict[str, str] = {
-    "explicit_write": "主动写入",
+    "explicit_write": "写入记忆",
     "passive_add": "被动新增",
-    "update": "更新扩展",
-    "reinforce": "重复加强",
-    "sensitive": "敏感信息",
+    "update": "更新记忆",
+    "reinforce": "加强记忆",
+    "sensitive": "敏感记忆",
     "anomaly": "异常/冲突",
-    "batch": "批量处理",
+    "batch": "批量记忆",
 }
 
 VALID_MODES = ("default", "partial_fallback", "bracket_all")
@@ -189,11 +189,12 @@ def format_badge(
     force_fallback: bool = False,
     encoding: str | None = None,
 ) -> str:
-    """格式化一条带符号的回显徽章；若涉及敏感信息，强制叠加敏感符号。"""
+    """格式化一条带符号的回显徽章（统一为 `⚡[写入记忆]` 括号区分样式）；若涉及敏感信息，强制叠加敏感符号。"""
     sym = resolve_symbol(event_type, config, force_fallback=force_fallback, encoding=encoding)
+    label = EVENT_LABELS.get(event_type, "记忆")
     prefix = sym
     if is_sensitive and event_type != "sensitive":
         sec_sym = resolve_symbol("sensitive", config, force_fallback=force_fallback, encoding=encoding)
         prefix = f"{sec_sym}{sym}"
     clean = str(text or "").strip()
-    return f"{prefix} {clean}" if clean else prefix
+    return f"{prefix}[{label}] {clean}" if clean else f"{prefix}[{label}]"

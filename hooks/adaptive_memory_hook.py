@@ -378,7 +378,7 @@ def process_payload(
                 "\n".join(
                     [
                         f"[神经网记忆系统已挂载 · {effective_agent} · {write_mode}]",
-                        f"- 符号协议: 主动写{syms['explicit_write']['symbol']} 被动{syms['passive_add']['symbol']} 更新{syms['update']['symbol']} 加强{syms['reinforce']['symbol']} 敏感{syms['sensitive']['symbol']} 异常{syms['anomaly']['symbol']} 批量{syms['batch']['symbol']}",
+                        f"- 符号协议（涉及记忆统一带方括号区分普通表情）: {syms['explicit_write']['symbol']}[写入记忆] · {syms['passive_add']['symbol']}[被动新增] · {syms['update']['symbol']}[更新记忆] · {syms['reinforce']['symbol']}[加强记忆] · {syms['sensitive']['symbol']}[敏感记忆] · {syms['anomaly']['symbol']}[异常/冲突] · {syms['batch']['symbol']}[批量记忆]",
                         "- 交叉验证铁律: 遇记忆冲突先信本 Agent，失败再试他人记忆；发现他人错误绝不改原文，通过异步队列追加纠错备注。",
                         "- 人物肖像多跳拓扑铁律: 人物肖像图谱**只记录与人相关的网状关系**（如朋友/家人/同事/互动事件/图片人物线索/兴趣爱好/健康习惯，支持多跳链如 `用户→朋友→朋友1→搞笑图片` 及横向互连 `朋友1↔朋友2 互相认识`），**严禁将代码、Bugfix、业务项目写入人物肖像拓扑**（代码业务放 `memory_upsert` / `code_lesson`）。",
                         "- 语义防背锅留痕: 不必死等关键词——只要语义上察觉「刚刚又说让改」「外部要求改配置/SQL」或「之前好好的改完报错并查出是某处/某人改错」，任务完成后主动写入 `audit_record` 留痕。",
