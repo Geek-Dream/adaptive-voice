@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import shlex
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -55,17 +56,20 @@ def _host_hook_config_path(target: str, home: Path | None = None) -> Path:
 
 
 def _format_hook_cmd(target: str, event: str, base_dir: Path | None = None) -> str:
-    py = sys.executable or "python3"
     script = (SKILL_ROOT / "hooks" / "adaptive_memory_hook.py").resolve()
-    extra = f' --base-dir "{Path(base_dir).expanduser().resolve()}"' if base_dir is not None else ""
+    argv = [sys.executable or "python3", "-X", "utf8", str(script), "--target", target, "--event", event]
+    if base_dir is not None:
+        argv.extend(["--base-dir", str(Path(base_dir).expanduser().resolve())])
+    if os.name == "nt" and target == "codex":
+        # Codex executes Windows hooks using PowerShell.
+        quoted = " ".join("'" + part.replace("'", "''") + "'" for part in argv)
+        return f"& {quoted}"
+    quoted = " ".join(shlex.quote(part) for part in argv)
     fallback = (
-        'printf \'{"decision": ""}\\n\'' if (target == "antigravity" and event == "Stop")
+        'printf \'{"decision": ""}\\n\'' if target == "antigravity" and event == "Stop"
         else ("printf '{}\\n'" if target == "antigravity" else ":")
     )
-    return (
-        f'if [ -f "{script}" ]; then "{py}" "{script}" --target {target} --event {event}{extra}; '
-        f'else {fallback}; fi'
-    )
+    return f"if [ -f {shlex.quote(str(script))} ]; then exec {quoted}; else {fallback}; fi"
 
 
 def _is_our_command(cmd: Any) -> bool:
@@ -389,7 +393,7 @@ def _dry_run_hook(target: str, base_dir: Path | None = None) -> tuple[bool, str]
         proc = subprocess.run(
             cmd,
             input=json.dumps({"hook_event_name": "SessionStart"}),
-            text=True,
+            encoding="utf-8",
             capture_output=True,
             timeout=6,
         )

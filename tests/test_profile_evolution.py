@@ -201,7 +201,7 @@ class LearnCliTests(unittest.TestCase):
     def run_cli(self, *arguments):
         return subprocess.run(
             [sys.executable, "-I", str(self.skill / "scripts" / "voice_mode.py"), *arguments],
-            capture_output=True, text=True, timeout=60,
+            capture_output=True, encoding="utf-8", timeout=60,
             env={"PATH": "/usr/bin:/bin", "HOME": str(self.temp.name)},
         )
 

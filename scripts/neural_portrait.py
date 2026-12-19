@@ -227,17 +227,17 @@ def _default_portrait() -> dict[str, Any]:
         "l2_disclaimer_accepted_at": None,
         "disclaimer_records": [],
         "identity": {
-            "nickname": "王先森",
-            "role": "全栈 / AI 应用研发工程师",
-            "language": "简体中文（清晰自然、先给结论、少生僻词）",
-            "communication_style": "精简硬核、温和幽默、禁止生活化比喻与客套复述",
-            "work_rules": "先自检不甩锅；改核心配置前先备份；SQL 原文不精简",
+            "nickname": "",
+            "role": "",
+            "language": "",
+            "communication_style": "",
+            "work_rules": "",
         },
         "health_profile": {
             "conditions": [],
             "diet_taboos": [],
-            "sleep_habits": ["经常高强度连续研发，需留意用眼疲劳与久坐"],
-            "care_guidelines": "完全由 Agent 结合当下时段、工作强度、语气疲惫度与健康关注点自主判断是否需要关心以及采用何种方式（例如提醒休息、多喝水、别久坐、去洗手间、看会手机放松、或顺口提议听歌等），不写死固定动作，绝不啰嗦说教。",
+            "sleep_habits": [],
+            "care_guidelines": "",
         },
         "music_preferences": [],
         "preferred_players": [],
@@ -262,7 +262,7 @@ def _bootstrap_from_legacy_md(base_dir: Path, doc: dict[str, Any]) -> dict[str, 
     return doc
 
 
-def _default_graph(nickname: str = "王先森") -> dict[str, Any]:
+def _default_graph(nickname: str = "") -> dict[str, Any]:
     now = _now_iso()
     return {
         "version": 2,
@@ -312,7 +312,7 @@ def ensure_portrait_store(base_dir: Path | None = None) -> Path:
     gp = graph_path(root)
     if not gp.is_file():
         p = load_portrait(root)
-        memory_engine._atomic_write_json(gp, _default_graph(p.get("identity", {}).get("nickname", "王先森")))
+        memory_engine._atomic_write_json(gp, _default_graph(p.get("identity", {}).get("nickname", "")))
     return root
 
 
@@ -898,7 +898,7 @@ def build_agent_portrait_context(
 
     ident = portrait.get("identity") or {}
     lines = [
-        f"[肖像授权:{aid}|最高{acl.get('max_level', 'L0')}] 称呼:{ident.get('nickname', '用户')} · 角色:{ident.get('role', '')} · 风格:{ident.get('communication_style', '')}"
+        f"[肖像授权:{aid}|最高{acl.get('max_level', 'L0')}] 称呼:{ident.get('nickname') or '用户'} · 角色:{ident.get('role', '')} · 风格:{ident.get('communication_style', '')}"
     ]
     if ident.get("work_rules"):
         lines.append(f"- 协作准则: {ident['work_rules']}")

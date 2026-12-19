@@ -90,7 +90,7 @@ class AdaptiveVoiceBugfixTests(unittest.TestCase):
         res = subprocess.run(
             [sys.executable, "-X", "utf8", str(REPO_ROOT / "scripts" / "voice_mode.py"),
              "pending", "--home", str(skill), "--json"],
-            capture_output=True, text=True, timeout=15, check=False,
+            capture_output=True, encoding="utf-8", timeout=15, check=False,
         )
         self.assertEqual(res.returncode, 0, res.stderr)
         data = json.loads(res.stdout)

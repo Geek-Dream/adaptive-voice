@@ -737,6 +737,9 @@ def apply_command(request: Mapping[str, str], home: Path | None = None) -> dict[
 
 
 def main(argv: list[str] | None = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description="Adaptive Voice 输出风格切换与分层人物画像")
     parser.add_argument(
         "action", choices=("show", "set", "clear", "learn", "pending", "state"),

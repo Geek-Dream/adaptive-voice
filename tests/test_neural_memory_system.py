@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 import sys
 import threading
 import unittest
@@ -28,17 +30,49 @@ from scripts import (  # noqa: E402
 )
 
 
+class WindowsAndProfileRegressionTests(unittest.TestCase):
+    def test_new_profile_has_no_personal_defaults(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            portrait = neural_portrait.load_portrait(root)
+            self.assertFalse(any(portrait["identity"].values()))
+            self.assertEqual(portrait["health_profile"]["sleep_habits"], [])
+            self.assertEqual(neural_portrait.load_graph(root)["nodes"][0]["label"], "用户本人")
+
+    @unittest.skipUnless(os.name == "nt", "Windows PowerShell")
+    def test_generated_codex_hook_and_process_liveness(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp) / "memory with spaces"
+            command = memory_installer._format_hook_cmd("codex", "SessionStart", root)
+            proc = subprocess.run(
+                ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                 command + " --no-auto-daemon"],
+                input=b'{"hook_event_name":"SessionStart"}',
+                capture_output=True, timeout=15,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(json.loads(proc.stdout.decode("utf-8"))["hookSpecificOutput"]["hookEventName"], "SessionStart")
+            child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+            try:
+                self.assertTrue(memory_queue_daemon._pid_alive(child.pid))
+                self.assertIsNone(child.poll())
+            finally:
+                child.terminate()
+                child.wait(timeout=5)
+            self.assertFalse(memory_queue_daemon._pid_alive(child.pid))
+
+
 class SymbolProtocolTests(unittest.TestCase):
     def test_default_partial_and_bracket_all(self) -> None:
         # 1. 默认自定义 Emoji
-        self.assertEqual(symbol_protocol.resolve_symbol("explicit_write"), "⚡")
-        self.assertEqual(symbol_protocol.resolve_symbol("passive_add"), "✨")
-        self.assertEqual(symbol_protocol.resolve_symbol("sensitive"), "🔒")
+        self.assertEqual(symbol_protocol.resolve_symbol("explicit_write", encoding="utf-8"), "⚡")
+        self.assertEqual(symbol_protocol.resolve_symbol("passive_add", encoding="utf-8"), "✨")
+        self.assertEqual(symbol_protocol.resolve_symbol("sensitive", encoding="utf-8"), "🔒")
 
         # 2. 部分降级：仅 reinforce 降级为 [^]，其余保持 Emoji
         cfg_partial = {"mode": "partial_fallback", "fallback_keys": ["reinforce"]}
         self.assertEqual(symbol_protocol.resolve_symbol("reinforce", cfg_partial), "[^]")
-        self.assertEqual(symbol_protocol.resolve_symbol("explicit_write", cfg_partial), "⚡")
+        self.assertEqual(symbol_protocol.resolve_symbol("explicit_write", cfg_partial, encoding="utf-8"), "⚡")
 
         # 3. 全部切换特殊符号 [...]
         cfg_all = {"mode": "bracket_all"}
@@ -50,7 +84,7 @@ class SymbolProtocolTests(unittest.TestCase):
         self.assertEqual(symbol_protocol.resolve_symbol("explicit_write", encoding="ascii"), "[¤]")
 
         # 5. 敏感叠加徽章
-        badge = symbol_protocol.format_badge("explicit_write", "测试", is_sensitive=True)
+        badge = symbol_protocol.format_badge("explicit_write", "测试", is_sensitive=True, encoding="utf-8")
         self.assertIn("🔒", badge)
         self.assertIn("⚡", badge)
 

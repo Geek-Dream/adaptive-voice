@@ -144,6 +144,9 @@ def _format_hook_command(
     if shared_home is not None:
         argv.extend(["--home", str(shared_home)])
     is_windows = (platform_name == "nt") if platform_name is not None else (os.name == "nt")
+    if is_windows and target == "codex":
+        quoted = " ".join("'" + part.replace("'", "''") + "'" for part in argv)
+        return f"& {quoted}"
     if is_windows:
         # Windows cmd.exe: avoid parenthesized else-blocks that break when paths contain ')'
         raw = subprocess.list2cmdline(argv)
