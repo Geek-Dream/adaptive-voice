@@ -301,10 +301,15 @@ th{{color:var(--muted);font-weight:500}}
 
         <!-- 分级扩展采集与高敏权限控制（9 项） -->
         <div class="card">
-          <div class="card-head" style="margin-bottom:6px">
+          <div class="card-head" style="margin-bottom:8px">
             <div>
-              <h3>扩展采集与高敏权限细项授权（独立进程隔离 · 全部默认关闭）</h3>
-              <div class="muted">低权重扩展与核心记忆引擎进程隔离，故障绝不影响主程序；风险越高，开启前的强制阅读倒计时越长，风险由用户自担。</div>
+              <h3>扩展采集与高敏权限细项授权（macOS / Windows 跨平台独立进程隔离）</h3>
+              <div class="muted" id="collector-live-status">正在读取跨平台采集器实时状态...</div>
+            </div>
+            <div class="row">
+              <button class="btn sm ok" onclick="collectorCtrl('start')">启动采集器</button>
+              <button class="btn sm" onclick="collectorCtrl('once')">立即采一次</button>
+              <button class="btn sm danger" onclick="collectorCtrl('stop')">停止采集器</button>
             </div>
           </div>
           <div class="sec-label">🌱 贴心私人管家 · 生活节律与兴趣感知（低中风险 · 3s–5s 确认）</div>
@@ -1048,8 +1053,33 @@ function renderPortrait(){{
   const cols = Object.values(p.collectors || {{}});
   $('#collectors-steward').innerHTML = renderCollectorCards(cols.filter(c=>c.group==='steward'), false);
   $('#collectors-sensitive').innerHTML = renderCollectorCards(cols.filter(c=>c.group!=='steward'), true);
+  renderCollectorStatus();
 
   renderGraph();
+}}
+
+function renderCollectorStatus(){{
+  const el = $('#collector-live-status');
+  if(!el) return;
+  const col = SNAP.collector || {{}};
+  const tel = col.telemetry || {{}};
+  const runTxt = col.running ? `🟢 独立采集器运行中 (PID ${{col.pid}} · ${{esc(col.platform||'')}})` : `🔴 独立采集器未运行 (${{esc(col.platform||'')}})`;
+  const parts = [];
+  if(tel.active_app) parts.push(`前台:${{esc(tel.active_app)}}`);
+  if(tel.continuous_active_minutes) parts.push(`连续活跃:${{Math.round(tel.continuous_active_minutes)}}分钟`);
+  if(tel.current_track && tel.current_track.title) parts.push(`正在听:《${{esc(tel.current_track.title)}}》`);
+  if(tel.top_domains && tel.top_domains.length) parts.push(`常访:${{tel.top_domains.slice(0,3).map(d=>esc(d.domain)).join(',')}}`);
+  if(tel.recent_clipboard && tel.recent_clipboard.length) parts.push(`剪贴板线索:${{tel.recent_clipboard.length}}条`);
+  el.innerHTML = `${{runTxt}}${{parts.length ? ' · ' + parts.join(' · ') : ' · 暂未采集到新遥测（点击「立即采一次」可马上测试）'}}`;
+}}
+
+async function collectorCtrl(action){{
+  try{{
+    const res = await api('/api/collector/control', {{method:'POST', body:JSON.stringify({{action}})}});
+    SNAP.collector = res.collector;
+    renderCollectorStatus();
+    toast('跨平台采集器指令已执行：' + action);
+  }}catch(e){{ toast('操作失败：'+e.message); }}
 }}
 
 function computeTopologyLayout(nodes, edges){{

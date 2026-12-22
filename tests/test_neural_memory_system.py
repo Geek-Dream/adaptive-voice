@@ -20,6 +20,7 @@ if str(REPO_ROOT) not in sys.path:
 from hooks import adaptive_memory_hook  # noqa: E402
 from scripts import (  # noqa: E402
     automation_store,
+    behavior_collector,
     code_audit_store,
     memory_engine,
     memory_installer,
@@ -593,6 +594,64 @@ class WebServerAndInstallerTests(unittest.TestCase):
             self.assertEqual(memory_installer.diagnose_host_hooks("claude", home=fake_home, base_dir=mem_root)["status"], "not_installed")
             self.assertIn("keep-third-party-start", claude_cfg.read_text(encoding="utf-8"))
             self.assertEqual(len(memory_engine.load_items(mem_root)), 1)
+
+    def test_cross_platform_collector_and_passive_stop_memory(self) -> None:
+        from unittest import mock
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp) / "mem"
+            neural_portrait.ensure_portrait_store(root)
+            # 开启部分采集器并 mock 系统探针，验证跨平台逻辑（macOS + Windows 共用）
+            neural_portrait.save_portrait(
+                {
+                    "collectors": {
+                        "keyboard_mouse": {"enabled": True},
+                        "app_focus_rhythm": {"enabled": True},
+                        "music_listening": {"enabled": True},
+                        "clipboard_context": {"enabled": True},
+                    }
+                },
+                base_dir=root,
+            )
+            with (
+                mock.patch.object(behavior_collector, "probe_idle_seconds", return_value=12.0),
+                mock.patch.object(behavior_collector, "probe_active_app_and_window", return_value=("Ghostty", "")),
+                mock.patch.object(
+                    behavior_collector,
+                    "probe_now_playing",
+                    return_value={"player": "Apple Music", "title": "夜曲", "artist": "周杰伦"},
+                ),
+                mock.patch.object(behavior_collector, "probe_clipboard_snippet", return_value="mvn -DskipTests package 报错排查"),
+            ):
+                res = behavior_collector.collect_once(root, interval_sec=60)
+                self.assertFalse(res["skipped"])
+                self.assertEqual(res["telemetry"]["active_app"], "Ghostty")
+                self.assertEqual(res["telemetry"]["current_track"]["title"], "夜曲")
+
+            # 消费队列中的音乐记录，并验证自主关怀上下文融入了实时节律
+            memory_queue_daemon.process_queue_once(root)
+            ctx = neural_portrait.build_agent_portrait_context("claude", base_dir=root)
+            self.assertIn("夜曲", ctx["compact_text"])
+            self.assertIn("Ghostty", ctx["compact_text"])
+
+            # 验证 Stop Hook 被动捕捉明确结论（无需用户喊“记住”）
+            adaptive_memory_hook.process_payload(
+                json.dumps(
+                    {
+                        "hook_event_name": "Stop",
+                        "prompt": "帮我看看为什么查询慢",
+                        "last_assistant_message": "排查完毕，根因：AnalysisMapper 缺少联合索引导致全表扫描，已加索引提速 10 倍。",
+                        "cwd": str(root),
+                    }
+                ),
+                target="codex",
+                base_dir=root,
+                auto_start_daemon=False,
+            )
+            flushed = memory_queue_daemon.process_queue_once(root)
+            self.assertGreaterEqual(flushed["succeeded"], 1)
+            titles = [it["title"] for it in memory_engine.load_items(root)]
+            self.assertTrue(any("AnalysisMapper" in t for t in titles))
 
 
 if __name__ == "__main__":

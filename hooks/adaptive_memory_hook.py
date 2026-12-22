@@ -24,6 +24,7 @@ for p in (str(SKILL_ROOT), str(SCRIPTS_DIR)):
 
 from scripts import (  # noqa: E402
     automation_store,
+    behavior_collector,
     code_audit_store,
     memory_engine,
     memory_queue_daemon,
@@ -36,6 +37,9 @@ HOOK_MARKER = "hooks/adaptive_memory_hook.py"
 COMMIT_BLOCK_RE = re.compile(r"<!--\s*ADAPTIVE_MEMORY_COMMIT\s*(\{.*?\})\s*-->", re.DOTALL)
 EXPLICIT_REMEMBER_RE = re.compile(
     r"(?:请?帮我记住|记住一下|记住[:：]?|别忘了[:：]?|以后都(?:要|按|用)|记录一下[:：]?|写进记忆[:：]?)\s*(.+)"
+)
+PASSIVE_CONCLUSION_RE = re.compile(
+    r"(?:根因[:：]|结论[:：]|已修复[:：]|最终方案[:：]|会议纪要[:：]|排查结果[:：])\s*([^\n]{12,180})"
 )
 AUDIT_SAVE_HINT_RE = re.compile(
     r"(?:(?:运维|产品|领导|客户|对方|刚刚|又说)(?:让|要求|通知|说)?).{0,50}(?:改|修|调整|更新|执行|SQL|脚本|配置)|"
@@ -306,6 +310,29 @@ def _handle_stop(
         if res.get("ok"):
             enqueued += 1
 
+    # 5. 被动捕捉助手回复中明确的技术结论/根因/修复结果（仅在本轮未显式提交过时兜底触发，防刷屏）
+    if enqueued == 0 and assistant_msg and len(assistant_msg) >= 30:
+        pm = PASSIVE_CONCLUSION_RE.search(assistant_msg)
+        if pm:
+            summary_line = pm.group(1).strip()
+            if len(summary_line) >= 12 and not memory_engine.detect_sensitive(summary_line):
+                res = memory_queue_daemon.enqueue_write(
+                    "memory_upsert",
+                    {
+                        "title": summary_line[:42],
+                        "content": f"[被动提炼 · {agent_id}] 提问：{effective_prompt[:120]}\n结论：{summary_line}",
+                        "category": "general",
+                        "tags": ["被动记忆", agent_id],
+                        "scope_paths": [effective_cwd] if effective_cwd else [],
+                        "write_origin": "passive_add",
+                    },
+                    source_agent=agent_id,
+                    event_hint="passive_add",
+                    base_dir=base_dir,
+                )
+                if res.get("ok"):
+                    enqueued += 1
+
     return enqueued
 
 
@@ -350,12 +377,22 @@ def process_payload(
         )
         return _format_output(target, "Stop", "")
 
-    # SessionStart：按需非阻塞拉起轻量队列守护 + 注入肖像基线 + 失败告警 + 写回规范
+    # SessionStart：按需非阻塞拉起轻量队列守护 + 独立行为采集器（仅当用户开启了采集开关时）
     if event_name == "SessionStart":
         if auto_start_daemon and cfg.get("auto_start_daemon", True) and cfg.get("write_enabled", True):
             try:
                 if not memory_queue_daemon.daemon_status(base_dir).get("running"):
                     memory_queue_daemon.start_daemon(base_dir)
+            except Exception:
+                pass
+            try:
+                por_cfg = neural_portrait.load_portrait(base_dir)
+                cols = por_cfg.get("collectors") or {}
+                if por_cfg.get("portrait_enabled", True) and any(
+                    isinstance(c, dict) and c.get("enabled") for c in cols.values()
+                ):
+                    if not behavior_collector.collector_status(base_dir).get("running"):
+                        behavior_collector.start_collector(base_dir)
             except Exception:
                 pass
 
@@ -386,7 +423,7 @@ def process_payload(
                         "- 交叉验证铁律: 遇记忆冲突先信本 Agent，失败再试他人记忆；发现他人错误绝不改原文，通过异步队列追加纠错备注。",
                         "- 人物肖像多跳拓扑铁律: 人物肖像图谱**只记录与人相关的网状关系**（如朋友/家人/同事/互动事件/图片人物线索/兴趣爱好/健康习惯，支持多跳链如 `用户→朋友→朋友1→搞笑图片` 及横向互连 `朋友1↔朋友2 互相认识`），**严禁将代码、Bugfix、业务项目写入人物肖像拓扑**（代码业务放 `memory_upsert` / `code_lesson`）。",
                         "- 语义防背锅留痕: 不必死等关键词——只要语义上察觉「刚刚又说让改」「外部要求改配置/SQL」或「之前好好的改完报错并查出是某处/某人改错」，任务完成后主动写入 `audit_record` 留痕。",
-                        "- 辅助自动化与无阻塞写回: 切勿在写代码/排查中途停下来写错题本；任务彻底完成后，可在回复末尾附 `<!-- ADAPTIVE_MEMORY_COMMIT {\"kind\":\"memory_upsert|memory_cross_verify|code_lesson|audit_record|topology_chain|graph_link|automation_upsert|music_play\",\"payload\":{...}} -->` 毫秒级异步入队。",
+                        "- 主动/被动沉淀原则: 不要死等用户喊「记住」才写！凡本轮出现新的重要项目结论、排查根因、人际/会议人物、个人生活偏好或防背锅变更，在任务彻底完成后主动通过回复末尾 `<!-- ADAPTIVE_MEMORY_COMMIT {\"kind\":\"memory_upsert|memory_cross_verify|code_lesson|audit_record|topology_chain|graph_link|automation_upsert|music_play\",\"payload\":{...}} -->` 毫秒级异步入队，并在正文用 `✨[被动新增]` / `🕸️[更新肖像拓扑]` 标明。",
                     ]
                 )
             )

@@ -961,6 +961,31 @@ def build_agent_portrait_context(
             care_hint += f" 补充原则:{custom_guide[:120]}"
         lines.append(f"- 自主情境关怀（Agent 自由分析选择）: {care_hint}")
 
+        # 融入跨平台独立采集器的实时行为节律（只读遥测文件，<1ms，故障完全隔离）
+        tp = root / "behavior_telemetry.json"
+        if tp.is_file():
+            try:
+                tel = json.loads(tp.read_text(encoding="utf-8"))
+                if isinstance(tel, dict):
+                    tel_parts: list[str] = []
+                    active_mins = float(tel.get("continuous_active_minutes") or 0)
+                    if active_mins >= 5:
+                        tel_parts.append(f"连续活跃约 {int(active_mins)} 分钟")
+                    app_mins = tel.get("app_minutes_today") or {}
+                    if isinstance(app_mins, dict) and app_mins:
+                        top_apps = sorted(app_mins.items(), key=lambda x: -float(x[1]))[:3]
+                        tel_parts.append("今日常用:" + "/".join(f"{k}({int(v)}m)" for k, v in top_apps if float(v) >= 1))
+                    cur_tr = tel.get("current_track")
+                    if isinstance(cur_tr, dict) and cur_tr.get("title"):
+                        tel_parts.append(f"正在听:《{cur_tr['title']}》({cur_tr.get('player', '')})")
+                    top_doms = [d.get("domain") for d in (tel.get("top_domains") or [])[:4] if isinstance(d, dict) and d.get("domain")]
+                    if top_doms:
+                        tel_parts.append("常访域名:" + ",".join(top_doms))
+                    if tel_parts:
+                        lines.append(f"- 实时工作节律感知（独立采集器）: {' · '.join(tel_parts)}")
+            except Exception:
+                pass
+
         # 后台低权重生活偏好参考（含常用播放器与常听歌单，绝不干扰主任务）
         tracks = [t for t in (portrait.get("music_preferences") or []) if isinstance(t, dict) and t.get("title")]
         players = [p.get("name") for p in (portrait.get("preferred_players") or []) if isinstance(p, dict) and p.get("name")]

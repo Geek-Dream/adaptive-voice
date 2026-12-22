@@ -46,6 +46,7 @@ PUBLIC_FILES = (
     "scripts/neural_portrait.py",
     "scripts/code_audit_store.py",
     "scripts/automation_store.py",
+    "scripts/behavior_collector.py",
     "scripts/memory_queue_daemon.py",
     "scripts/memory_cli.py",
     "scripts/memory_web_server.py",

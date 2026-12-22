@@ -13,6 +13,7 @@ from urllib.parse import parse_qs, urlparse
 try:
     from scripts import (
         automation_store,
+        behavior_collector,
         code_audit_store,
         memory_engine,
         memory_installer,
@@ -23,6 +24,7 @@ try:
     )
 except ImportError:
     import automation_store  # type: ignore[no-redef]
+    import behavior_collector  # type: ignore[no-redef]
     import code_audit_store  # type: ignore[no-redef]
     import memory_engine  # type: ignore[no-redef]
     import memory_installer  # type: ignore[no-redef]
@@ -46,6 +48,7 @@ def build_snapshot(base_dir: Path | None = None) -> dict[str, Any]:
         "portrait": portrait,
         "graph": graph,
         "daemon": daemon,
+        "collector": behavior_collector.collector_status(root),
         "agents": agents,
         "automations": automation_store.load_automations(root),
         "install_status": memory_installer.get_install_status(base_dir=root),
@@ -210,7 +213,36 @@ def create_server(
                     self._send({"ok": True, **res})
                 elif parsed.path == "/api/portrait":
                     updated = neural_portrait.save_portrait(data, base_dir=root)
-                    self._send({"ok": True, "portrait": updated})
+                    # 若有采集开关开启，自动按需启动独立隔离采集器；全关时自动停止
+                    cols = updated.get("collectors") or {}
+                    any_on = updated.get("portrait_enabled", True) and any(
+                        isinstance(c, dict) and c.get("enabled") for c in cols.values()
+                    )
+                    if "collectors" in data or "portrait_enabled" in data:
+                        try:
+                            if any_on and not behavior_collector.collector_status(root).get("running"):
+                                behavior_collector.start_collector(root)
+                            elif not any_on and behavior_collector.collector_status(root).get("running"):
+                                behavior_collector.stop_collector(root)
+                        except Exception:
+                            pass
+                    self._send({
+                        "ok": True,
+                        "portrait": updated,
+                        "collector": behavior_collector.collector_status(root),
+                    })
+                elif parsed.path == "/api/collector/control":
+                    action = str(data.get("action") or "status")
+                    if action == "start":
+                        res = behavior_collector.start_collector(root)
+                    elif action == "stop":
+                        res = behavior_collector.stop_collector(root)
+                    elif action == "once":
+                        behavior_collector.collect_once(root)
+                        res = behavior_collector.collector_status(root)
+                    else:
+                        res = behavior_collector.collector_status(root)
+                    self._send({"ok": True, "collector": res})
                 elif parsed.path == "/api/portrait/music":
                     track = neural_portrait.record_music_play(
                         str(data.get("title") or ""),
