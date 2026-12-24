@@ -1385,12 +1385,15 @@ async function loadMemories(){{
     MEM_CACHE[it.id] = it;
     const stCls = it.verification_status==='verified' ? 'ok' : (it.verification_status==='disputed' ? 'danger' : '');
     const stTxt = it.verification_status==='verified' ? '已验证' : (it.verification_status==='disputed' ? '存疑' : '待验');
+    const hMap = {{hot:['ok','🔥热'], warm:['warn','🌤️温'], cold:['','❄️冷']}};
+    const [hCls, hTxt] = hMap[it.heat_tier || 'hot'] || ['ok', '🔥热'];
     return `<div class="mem-compact" onclick="openMemDetail('${{esc(it.id)}}')">
       <div class="mem-compact-top">
         <div class="row" style="min-width:0;flex:1;flex-wrap:nowrap">
           <span class="mem-compact-title">${{it.privacy_level==='sensitive'?'🔒 ':''}}${{esc(it.title)}}</span>
           <span class="badge">${{esc(it.source_agent)}}</span>
           <span class="badge ${{stCls}}">${{stTxt}}</span>
+          <span class="badge ${{hCls}}" title="衰减系数 ${{it.decay_factor ?? 1}} · 距今 ${{it.age_days ?? 0}} 天">${{hTxt}}</span>
           ${{it.global_pinned?'<span class="badge warn">置顶</span>':''}}
           ${{(it.cross_notes&&it.cross_notes.length)?`<span class="badge danger">备注 ${{it.cross_notes.length}}</span>`:''}}
         </div>
@@ -1401,7 +1404,7 @@ async function loadMemories(){{
       </div>
       <div class="mem-compact-sum">${{esc(shortSummary(it.content))}}</div>
       <div class="mem-compact-meta">
-        <span>分类: ${{esc(it.category)}} · 标签: ${{esc((it.tags||[]).slice(0,4).join(', ') || '无')}} · 强化 x${{it.reinforce_count||1}}</span>
+        <span>分类: ${{esc(it.category)}} · 标签: ${{esc((it.tags||[]).slice(0,4).join(', ') || '无')}} · 强化 x${{it.reinforce_count||1}} · 召回 ${{it.recall_count||0}} 次</span>
         <span>${{esc((it.updated_at||'').slice(0,16).replace('T',' '))}}</span>
       </div>
     </div>`;
@@ -1412,7 +1415,7 @@ function openMemDetail(id){{
   const it = MEM_CACHE[id];
   if(!it) return;
   $('#md-title').textContent = (it.privacy_level==='sensitive'?'🔒 ':'') + it.title;
-  $('#md-meta').textContent = `ID: ${{it.id}} · 来源: ${{it.source_agent}} · 分类: ${{it.category}} · 状态: ${{it.verification_status}} · 强化 x${{it.reinforce_count||1}} · 更新: ${{it.updated_at}}`;
+  $('#md-meta').textContent = `ID: ${{it.id}} · 来源: ${{it.source_agent}} · 分类: ${{it.category}} · 状态: ${{it.verification_status}} · 热度: ${{it.heat_tier||'hot'}}(衰减 ${{it.decay_factor??1}}) · 召回 ${{it.recall_count||0}} 次 · 最近使用: ${{it.last_recalled_at||'尚无'}}`;
   $('#md-content').textContent = it.content || '';
   $('#md-notes').innerHTML = (it.cross_notes||[]).length
     ? '<div class="sec-label">跨 Agent 校验备注（不篡改原文）</div>' +

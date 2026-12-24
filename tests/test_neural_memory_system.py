@@ -653,6 +653,137 @@ class WebServerAndInstallerTests(unittest.TestCase):
             titles = [it["title"] for it in memory_engine.load_items(root)]
             self.assertTrue(any("AnalysisMapper" in t for t in titles))
 
+    def test_forgetting_curve_decay_demotion_wakeup_and_quote_guard(self) -> None:
+        from datetime import datetime, timedelta, timezone
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp) / "mem"
+            memory_engine.ensure_store(root)
+            tz = timezone(timedelta(hours=8))
+            now = datetime(2026, 12, 24, 15, 0, 0, tzinfo=tz)
+
+            # 1. 构造 4 条不同年代与类型的记忆
+            fresh = memory_engine.upsert_item(
+                {
+                    "title": "近期缓存优化方案",
+                    "content": "四象限接口缓存排查与 Redis 命中率优化",
+                    "category": "project",
+                    "tags": ["缓存", "Redis"],
+                    "source_agent": "codex",
+                    "agent_priorities": {"codex": "high", "antigravity": "high"},
+                },
+                base_dir=root,
+            )
+            old_bug = memory_engine.upsert_item(
+                {
+                    "title": "禅道#996 雪茄烟切单位历史排查",
+                    "content": "雪茄烟切单位核查完毕，生产已修",
+                    "category": "bugfix",
+                    "tags": ["禅道", "雪茄烟", "历史"],
+                    "source_agent": "codex",
+                    "agent_priorities": {"codex": "high"},
+                },
+                base_dir=root,
+            )
+            cold_item = memory_engine.upsert_item(
+                {
+                    "title": "古老订单表字段说明",
+                    "content": "旧版 order_legacy_v1 字段含义与历史迁移备注",
+                    "category": "project",
+                    "tags": ["order_legacy_v1", "旧版"],
+                    "source_agent": "codex",
+                    "agent_priorities": {"codex": "high"},
+                },
+                base_dir=root,
+            )
+            pinned_old = memory_engine.upsert_item(
+                {
+                    "title": "长期置顶铁律：打包移到桌面",
+                    "content": "每次打包产物必须移动到桌面目录",
+                    "category": "project",
+                    "tags": ["打包", "桌面"],
+                    "source_agent": "codex",
+                    "global_pinned": True,
+                },
+                base_dir=root,
+            )
+
+            # 调整各条目的时间戳模拟经过天数
+            items = memory_engine.load_items(root)
+            for it in items:
+                if it["id"] == fresh["id"]:
+                    ts = (now - timedelta(days=1)).isoformat(timespec="seconds")
+                elif it["id"] == old_bug["id"]:
+                    ts = (now - timedelta(days=15)).isoformat(timespec="seconds")
+                elif it["id"] == cold_item["id"]:
+                    ts = (now - timedelta(days=36)).isoformat(timespec="seconds")
+                else:
+                    ts = (now - timedelta(days=45)).isoformat(timespec="seconds")
+                it["created_at"] = ts
+                it["updated_at"] = ts
+                it["last_recalled_at"] = ""
+            memory_engine.save_items(items, root)
+
+            # 2. 验证 compute_memory_heat 冷热分层与置顶免疫
+            by_id = {it["id"]: it for it in memory_engine.load_items(root)}
+            h_fresh = memory_engine.compute_memory_heat(by_id[fresh["id"]], now=now)
+            h_bug = memory_engine.compute_memory_heat(by_id[old_bug["id"]], now=now)
+            h_cold = memory_engine.compute_memory_heat(by_id[cold_item["id"]], now=now)
+            h_pin = memory_engine.compute_memory_heat(by_id[pinned_old["id"]], now=now)
+            self.assertEqual(h_fresh["heat_tier"], "hot")
+            self.assertEqual(h_bug["heat_tier"], "cold")
+            self.assertTrue(h_bug["should_demote"])
+            self.assertEqual(h_cold["heat_tier"], "cold")
+            self.assertEqual(h_pin["heat_tier"], "hot")
+            self.assertFalse(h_pin["should_demote"])
+
+            # 3. 巡检自动降权：旧 bugfix / 冷记忆应从 high 降为 low，新鲜记忆保持 high
+            audit = memory_engine.audit_and_repair(root, now=now)
+            self.assertGreaterEqual(audit["demoted"], 2)
+            self.assertGreaterEqual(audit["cold_count"], 2)
+            by_id_after = {it["id"]: it for it in memory_engine.load_items(root)}
+            self.assertEqual(by_id_after[old_bug["id"]]["agent_priorities"].get("codex"), "low")
+            self.assertEqual(by_id_after[cold_item["id"]]["agent_priorities"].get("codex"), "low")
+            self.assertEqual(by_id_after[fresh["id"]]["agent_priorities"].get("codex"), "high")
+
+            # 4. 弱相关查询不应带出冷记忆
+            weak = memory_engine.recall_for_agent("codex", "排查一下缓存性能", top_k=5, base_dir=root, now=now)
+            weak_ids = [it["id"] for it in weak["items"]]
+            self.assertIn(fresh["id"], weak_ids)
+            self.assertNotIn(cold_item["id"], weak_ids)
+            self.assertNotIn(old_bug["id"], weak_ids)
+
+            # 5. 强关键词查询应唤醒冷记忆，并刷新 recall_count 与 heat_tier="hot"
+            wake = memory_engine.recall_for_agent(
+                "codex",
+                "查一下古老订单表字段 order_legacy_v1 的历史迁移备注",
+                top_k=5,
+                base_dir=root,
+                now=now,
+            )
+            wake_ids = [it["id"] for it in wake["items"]]
+            self.assertIn(cold_item["id"], wake_ids)
+            reloaded_cold = next(it for it in memory_engine.load_items(root) if it["id"] == cold_item["id"])
+            self.assertGreaterEqual(int(reloaded_cold.get("recall_count", 0)), 1)
+            self.assertEqual(reloaded_cold.get("heat_tier"), "hot")
+            self.assertTrue(bool(reloaded_cold.get("last_recalled_at")))
+
+            # 6. 防引用粘贴误触发：含记忆摘要头或原话引用的提示不应被 Stop Hook 重复写入
+            before_count = len(memory_engine.load_items(root))
+            quoted_prompt = (
+                "王先森规定：打包后把产物移到桌面（原话：「打包之后移动到桌面，记住这个，后端和前端的」）\n"
+                "[00f1bd661dde|codex|U|x1] 综合查询-历史查询 修复\n"
+                "这些长时间用不到的记忆应该慢慢降低优先级了吧"
+            )
+            adaptive_memory_hook.process_payload(
+                json.dumps({"hook_event_name": "Stop", "prompt": quoted_prompt, "last_assistant_message": "好的"}),
+                target="antigravity",
+                base_dir=root,
+                auto_start_daemon=False,
+            )
+            memory_queue_daemon.process_queue_once(root)
+            self.assertEqual(len(memory_engine.load_items(root)), before_count)
+
 
 if __name__ == "__main__":
     unittest.main()

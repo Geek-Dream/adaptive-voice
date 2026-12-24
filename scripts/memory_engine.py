@@ -78,6 +78,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "auto_sync_on_save": True,
     "mandatory_hook_agents": ["claude", "codex"],
     "recall_top_k": 5,
+    "decay_half_life_days": 14,
+    "bugfix_half_life_days": 7,
+    "auto_demote_after_days": 14,
+    "cold_after_days": 30,
     "symbol_protocol": symbol_protocol.normalize_symbol_config(),
 }
 
@@ -370,6 +374,18 @@ def _normalize_item(raw: Mapping[str, Any], enabled_agents: list[str] | None = N
     except (TypeError, ValueError):
         reinforce_count = 1
 
+    try:
+        recall_count = max(0, int(raw.get("recall_count") or 0))
+    except (TypeError, ValueError):
+        recall_count = 0
+
+    last_recalled_raw = str(raw.get("last_recalled_at") or "").strip()
+    last_recalled_at = last_recalled_raw if _parse_iso(last_recalled_raw) else None
+
+    heat_tier = str(raw.get("heat_tier") or "hot").strip().lower()
+    if heat_tier not in {"hot", "warm", "cold"}:
+        heat_tier = "hot"
+
     return {
         "id": str(raw.get("id") or f"mem_{uuid.uuid4().hex[:10]}"),
         "title": title,
@@ -388,11 +404,64 @@ def _normalize_item(raw: Mapping[str, Any], enabled_agents: list[str] | None = N
         "cross_notes": cross_notes,
         "superseded_by": str(raw.get("superseded_by") or "").strip() or None,
         "reinforce_count": reinforce_count,
+        "recall_count": recall_count,
+        "last_recalled_at": last_recalled_at,
+        "heat_tier": heat_tier,
         "scope_paths": scope_paths,
         "entities": entities,
         "write_origin": str(raw.get("write_origin") or "explicit_write"),
         "created_at": str(raw.get("created_at") or now),
         "updated_at": str(raw.get("updated_at") or now),
+    }
+
+
+def compute_memory_heat(
+    item: Mapping[str, Any],
+    *,
+    now: datetime | None = None,
+    cfg: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """遗忘曲线热度计算：结合最后使用/更新时间、类别半衰期与使用次数，输出衰减系数与冷热等级。"""
+    cur = now or _now()
+    conf = cfg or DEFAULT_CONFIG
+    cat = str(item.get("category") or "general").strip().lower()
+    is_bugfix = cat in {"bugfix", "incident", "debug"} or "禅道#" in str(item.get("title") or "") or "已修" in str(item.get("title") or "")
+
+    half_life = float(conf.get("bugfix_half_life_days" if is_bugfix else "decay_half_life_days") or (7 if is_bugfix else 14))
+    half_life = max(1.0, half_life)
+    cold_days = float(conf.get("cold_after_days") or 30)
+    if is_bugfix:
+        cold_days = min(cold_days, 14.0)
+    demote_days = float(conf.get("auto_demote_after_days") or 14)
+    if is_bugfix:
+        demote_days = min(demote_days, 7.0)
+
+    # 基准活跃时间 = max(last_recalled_at, updated_at, created_at)
+    dts = [dt for dt in (_parse_iso(item.get("last_recalled_at")), _parse_iso(item.get("updated_at")), _parse_iso(item.get("created_at"))) if dt is not None]
+    last_active = max(dts) if dts else cur
+    age_days = max(0.0, (cur - last_active).total_seconds() / 86400.0)
+
+    # 指数遗忘曲线：0.5 ** (age_days / half_life)，并按强化/历史使用次数给予轻微抗遗忘加成
+    raw_decay = 0.5 ** (age_days / half_life)
+    usage_bonus = min(0.25, 0.03 * int(item.get("recall_count") or 0) + 0.04 * max(0, int(item.get("reinforce_count") or 1) - 1))
+    decay_factor = round(min(1.0, max(0.08, raw_decay + usage_bonus * raw_decay)), 3)
+
+    if item.get("global_pinned"):
+        tier = "hot"
+        decay_factor = max(0.85, decay_factor)
+    elif age_days >= cold_days or decay_factor < 0.22:
+        tier = "cold"
+    elif age_days >= demote_days or decay_factor < 0.62:
+        tier = "warm"
+    else:
+        tier = "hot"
+
+    return {
+        "heat_tier": tier,
+        "decay_factor": decay_factor,
+        "age_days": round(age_days, 1),
+        "is_bugfix": is_bugfix,
+        "should_demote": (not bool(item.get("global_pinned"))) and age_days >= demote_days,
     }
 
 
@@ -631,6 +700,10 @@ def list_items(
                 continue
         row = dict(it)
         row["expired"] = is_expired(it, now)
+        heat = compute_memory_heat(it, now=now)
+        row["heat_tier"] = heat["heat_tier"]
+        row["decay_factor"] = heat["decay_factor"]
+        row["age_days"] = heat["age_days"]
         filtered.append(row)
 
     filtered.sort(key=lambda x: (not bool(x.get("global_pinned")), x.get("updated_at") or ""), reverse=False)
@@ -872,13 +945,16 @@ def recall_for_agent(
     cwd: str = "",
     top_k: int | None = None,
     base_dir: Path | None = None,
+    now: datetime | None = None,
+    touch_recalled: bool = True,
 ) -> dict[str, Any]:
-    """面向 Agent 优化的 `<10ms` 纯文件按需召回。
+    """面向 Agent 优化的 `<15ms` 纯文件按需召回（含遗忘曲线时间衰减 + 冷记忆强词唤醒 + 用到即回温）。
 
     优先级严格遵循：
-    1. 本 Agent 自身有效记忆（最高优先）
-    2. 全局已验证（verified）或置顶记忆
-    3. 其他 Agent 记忆（本 Agent 未命中时的共享兜底；若已标记 disputed，附带纠错提示）
+    1. 相关性得分 × 遗忘曲线时间衰减系数（长期不用的旧 Bug 自动降权沉底）
+    2. 冷记忆（cold）普通弱匹配不占位，仅强关键词匹配（match_score >= 4.5）才唤醒并立即回温
+    3. 置顶规则（global_pinned）免于变冷，但不强行挤掉精准命中的新记忆（仅相关命中或空位补位）
+    4. 层级优先级：本 Agent 自身 > 全局已验证 > 其他 Agent 兜底
     """
     root = ensure_store(base_dir)
     cfg = load_config(root)
@@ -888,25 +964,28 @@ def recall_for_agent(
     limit = int(top_k or cfg.get("recall_top_k") or 5)
     aid = str(agent_id or "codex").strip().lower()
     items = load_items(root)
-    now = _now()
+    cur = now or _now()
 
     q_tokens = _extract_tokens(query)
     cwd_norm = str(cwd or "").rstrip("/").lower()
     cwd_name = Path(cwd_norm).name if cwd_norm else ""
 
-    scored: list[tuple[float, int, dict[str, Any]]] = []
+    scored: list[tuple[float, int, float, dict[str, Any]]] = []
+    pinned_fallback: list[tuple[float, dict[str, Any]]] = []
     for it in items:
         if not it.get("enabled", True):
             continue
         if it.get("verification_status") == "deprecated":
             continue
-        if is_expired(it, now):
+        if is_expired(it, cur):
             continue
-        # 隐私拦截：未开敏感记录则不向外召回敏感项（防止泄露）
         if it.get("privacy_level") == "sensitive" and not cfg.get("privacy_record_sensitive", False):
             continue
 
-        # 确定分层优先级（越小越靠前）
+        heat = compute_memory_heat(it, now=cur, cfg=cfg)
+        heat_tier = heat["heat_tier"]
+        decay = heat["decay_factor"]
+
         src = it.get("source_agent", "manual")
         ver = it.get("verification_status", "unverified")
         if src == aid:
@@ -916,48 +995,87 @@ def recall_for_agent(
         else:
             tier = 3
 
-        score = 0.0
+        match_score = 0.0
         # 1. 目录/项目命中
         if cwd_norm:
             for sp in it.get("scope_paths") or []:
                 sp_low = sp.rstrip("/").lower()
                 if sp_low and (cwd_norm.startswith(sp_low) or sp_low.startswith(cwd_norm)):
-                    score += 6.0
+                    match_score += 6.0
                     break
             if cwd_name and cwd_name in (it.get("title", "").lower() + " " + it.get("content", "").lower()):
-                score += 3.5
+                match_score += 3.5
 
         # 2. 词面与标签命中
         if q_tokens:
             title_toks = _extract_tokens(it.get("title", ""))
             tag_toks = _extract_tokens(" ".join(it.get("tags") or []) + " " + " ".join(it.get("entities") or []))
             body_toks = _extract_tokens(it.get("content", "")[:600])
-            score += 3.0 * len(q_tokens & title_toks)
-            score += 2.5 * len(q_tokens & tag_toks)
-            score += 1.0 * len(q_tokens & body_toks)
+            match_score += 3.0 * len(q_tokens & title_toks)
+            match_score += 2.5 * len(q_tokens & tag_toks)
+            match_score += 1.0 * len(q_tokens & body_toks)
 
-        # 3. 仅当匹配到词/路径，或者全局置顶时才召回（避免无关噪音）
-        if score <= 0 and not it.get("global_pinned"):
+        # 3. 冷记忆过滤：长期未用的冷记忆普通弱沾边不召回，只有强关键词匹配才唤醒
+        if heat_tier == "cold" and match_score < 4.5:
             continue
 
-        # 4. 权威度加权：已验证 + 强化次数；存疑条目降权但仍可作为参考提示
+        # 4. 未命中任何词/路径时：普通记忆跳过；置顶记忆进低权补位池（不挤掉精准命中的新记忆）
+        if match_score <= 0:
+            if it.get("global_pinned"):
+                pinned_fallback.append((decay, it))
+            continue
+
+        # 5. 综合得分 = (相关性 + 权威加权) × 遗忘曲线时间衰减
+        authority = 0.0
         if tier == 1:
-            score += 2.5
+            authority += 2.2
         elif tier == 2:
-            score += 1.5
+            authority += 1.2
         if ver == "verified":
-            score += 1.8
+            authority += 1.8
         elif ver == "disputed":
-            score -= 1.2
-        score += min(2.0, 0.25 * max(0, int(it.get("reinforce_count") or 1) - 1))
+            authority -= 1.2
+        if (it.get("agent_priorities") or {}).get(aid) == "low" and not it.get("global_pinned"):
+            authority -= 0.8
+        authority += min(1.8, 0.25 * max(0, int(it.get("reinforce_count") or 1) - 1))
         if it.get("global_pinned"):
-            score += 1.0
+            authority += 1.0
 
-        scored.append((score, tier, it))
+        final_score = (match_score + authority) * decay
+        scored.append((final_score, tier, match_score, it))
 
-    # 排序：先按综合得分（本 Agent / 已验证天然加权），再按层级
     scored.sort(key=lambda x: (-x[0], x[1]))
-    picked = [it for _, _, it in scored[:limit]]
+    picked_pairs = [(ms, it) for _, _, ms, it in scored[:limit]]
+    picked = [it for _, it in picked_pairs]
+
+    # 如果精准命中的数量不足 limit，最多补 2 条置顶规则
+    if len(picked) < limit and pinned_fallback:
+        picked_ids = {it["id"] for it in picked}
+        pinned_fallback.sort(key=lambda x: -x[0])
+        added_pins = 0
+        for _, pit in pinned_fallback:
+            if pit["id"] not in picked_ids and len(picked) < limit and added_pins < 2:
+                picked.append(pit)
+                picked_ids.add(pit["id"])
+                added_pins += 1
+
+    # 用到即回温：仅对真实关键词/路径命中的条目更新 last_recalled_at 与 recall_count（轻量写 JSON，不重绘全部 md）
+    if touch_recalled and picked_pairs:
+        recalled_ids = {it["id"] for ms, it in picked_pairs if ms >= 2.5}
+        if recalled_ids:
+            now_iso = cur.isoformat(timespec="seconds")
+            changed = False
+            for it in items:
+                if it["id"] in recalled_ids:
+                    it["last_recalled_at"] = now_iso
+                    it["recall_count"] = int(it.get("recall_count") or 0) + 1
+                    it["heat_tier"] = "hot"
+                    changed = True
+            if changed:
+                try:
+                    _atomic_write_json(items_path(root), items)
+                except OSError:
+                    pass
 
     # 渲染成极简压缩行（面向 Agent 省 Token）
     sym_cfg = cfg.get("symbol_protocol")
@@ -1093,12 +1211,17 @@ def read_guardian_logs(limit: int = 40, base_dir: Path | None = None) -> list[st
         return []
 
 
-def audit_and_repair(base_dir: Path | None = None) -> dict[str, Any]:
+def audit_and_repair(base_dir: Path | None = None, *, now: datetime | None = None) -> dict[str, Any]:
     root = ensure_store(base_dir)
+    cfg = load_config(root)
+    cur = now or _now()
     items = load_items(root)
     purged_trash = cleanup_expired_trash(root)
     seen: dict[str, dict[str, Any]] = {}
     deduped = 0
+    demoted = 0
+    cold_count = 0
+
     for it in items:
         key = f"{it['source_agent']}::{it['title'].strip().lower()}"
         if key in seen and seen[key]["content"].strip() == it["content"].strip():
@@ -1106,16 +1229,38 @@ def audit_and_repair(base_dir: Path | None = None) -> dict[str, Any]:
             deduped += 1
         else:
             seen[key] = it
+
     final_items = list(seen.values())
+    for it in final_items:
+        heat = compute_memory_heat(it, now=cur, cfg=cfg)
+        it["heat_tier"] = heat["heat_tier"]
+        if heat["heat_tier"] == "cold":
+            cold_count += 1
+        if heat["should_demote"]:
+            pri = dict(it.get("agent_priorities") or {})
+            item_demoted = False
+            for aid in list(pri.keys()):
+                if pri[aid] == "high":
+                    pri[aid] = "low"
+                    item_demoted = True
+            if item_demoted:
+                it["agent_priorities"] = pri
+                demoted += 1
+
     save_items(final_items, root)
     res = {
-        "checked_at": _now_iso(),
+        "checked_at": cur.isoformat(timespec="seconds"),
         "total_items": len(final_items),
         "deduped": deduped,
+        "demoted": demoted,
+        "cold_count": cold_count,
         "purged_trash": purged_trash,
     }
-    if deduped or purged_trash:
-        append_guardian_log(f"[巡检修复] 去重 {deduped} 条，清理过期回收站 {purged_trash} 条", root)
+    if deduped or purged_trash or demoted:
+        append_guardian_log(
+            f"[巡检修复] 去重 {deduped} 条，热度自动降权 {demoted} 条（冷记忆 {cold_count} 条），清理过期回收站 {purged_trash} 条",
+            root,
+        )
     return res
 
 

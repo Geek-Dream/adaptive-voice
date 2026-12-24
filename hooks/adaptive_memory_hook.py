@@ -248,7 +248,12 @@ def _handle_stop(
             continue
 
     # 2. 捕获用户主动告知的“记住/别忘了/以后都”指令（⚡）
-    if effective_prompt:
+    # 跳过粘贴历史记忆引用块（如含 `[id|codex|U|x1]` 或引号内原话引用），防止重复误存
+    is_quoted_memory_paste = bool(
+        effective_prompt
+        and (re.search(r"\[[a-z0-9_]+\|[a-z]+\|[VUD]\|x\d+\]", effective_prompt) or "原话：「" in effective_prompt)
+    )
+    if effective_prompt and not is_quoted_memory_paste:
         m = EXPLICIT_REMEMBER_RE.search(effective_prompt)
         if m:
             body = m.group(1).strip()[:500]
